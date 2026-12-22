@@ -4,11 +4,13 @@
 //! - The move stick appears where the left thumb lands. It walks (holding the game's walk key), and
 //!   runs once pushed onto the marker above it, or always with RUN on.
 //! - A drag anywhere else looks, also one that starts on FIRE or the buttons round it.
-//! - The game's own icons are buttons: weapon (tap: next, hold: previous), item (tap: use, hold: next
+//! - The game's own icons are buttons: weapon (tap: next, slide or hold: the
+//!   weapon wheel, the world holding still), item (tap: use, hold: next
 //!   one) and heart (tap: heal). They act on lifting; a drag from one looks instead.
 //! - SAVE and LOAD: a tap opens the game's own page, a hold (a ring filling round them) quick saves
 //!   or loads; sliding off cancels.
 //! - MENU: a tap opens the game's menu, a hold its tray (CHEAT, EDIT, FPS, LOOK speed, RUN).
+//! - During a scene the game lets the player skip, a tap skips it (only MENU is shown).
 //! - While a menu is up every tap is a click at its position (dragging does nothing).
 //! On desktop there are no touches, so nothing here runs.
 
@@ -18,7 +20,9 @@ use bevy::input::touch::Touches;
 use bevy::prelude::*;
 use p2input::bevy_map::InputEvent;
 use p2input::{Action as KeyAction, Key};
-use p2touch::{Action, Layout, Screen};
+use p2touch::{Action, Aim, Layout, Screen, Wheel};
+
+use crate::wheel::Weapon;
 
 /// The walk key's names in the game's bindings (`Shift=Walking`).
 const WALK: [&str; 2] = ["Walking", "Button bRun"];
@@ -32,6 +36,8 @@ const RIGHT: [&str; 2] = ["StrafeRight", "Axis aStrafe +"];
 const LOOK_Y: f32 = 0.82;
 /// A press that stays this close (px) and this short (s) is a tap.
 const TAP_SLOP_PX: f32 = 24.0;
+/// How long a tap holds the skip key: a few frames, so the scene sees it.
+const SKIP_SECS: f32 = 0.12;
 /// A finger that moves this far (points) from one of the game's icons is looking, not tapping it.
 const ICON_SLOP: f32 = 14.0;
 const TAP_MAX_SECS: f32 = 0.5;
@@ -44,6 +50,87 @@ enum Zone {
     Tray(Action),
     Stick,
     Look,
+    /// Anywhere, during a scene that can be skipped.
+    Skip,
+}
+
+/// The weapon wheel while it is open.
+pub(crate) struct OpenWheel {
+    pub serial: u32,
+    pub weapons: Vec<Weapon>,
+    pub geo: Wheel,
+    /// The slice of the weapon in hand.
+    pub current: Option<usize>,
+    /// A tap picks (else the opening finger's slide does).
+    pub tap_mode: bool,
+    /// The finger that opened it by sliding.
+    slide: Option<Slide>,
+    /// The latest other finger.
+    finger: Option<(u64, Aim)>,
+}
+
+struct Slide {
+    id: u64,
+    start: Vec2,
+    /// What its direction is measured from.
+    origin: Vec2,
+    /// It has pointed at something.
+    armed: bool,
+    aim: Aim,
+}
+
+impl OpenWheel {
+    /// What is pointed at now.
+    pub(crate) fn hot(&self) -> Aim {
+        let aim = match (&self.slide, self.finger) {
+            (Some(s), _) if s.armed => s.aim,
+            (_, Some((_, aim))) => aim,
+            _ => return Aim::None,
+        };
+        // Lifting off every slice cancels.
+        if aim == Aim::None { Aim::Cancel } else { aim }
+    }
+
+    /// The opening finger's slide picks by its direction from where it went down, until it is on the
+    /// wheel itself: then the slice under it. Back where it went down, nothing.
+    fn slid(&mut self, p: Vec2) {
+        let Some(s) = self.slide.as_mut() else { return };
+        s.origin = p + (s.origin - p).clamp_length_max(p2touch::WHEEL_LEASH);
+        if self.geo.covers(p.x, p.y) {
+            s.armed = true;
+            s.aim = self.geo.at(p.x, p.y, s.aim);
+        } else if s.armed && p.distance(s.start) < p2touch::WHEEL_DEAD {
+            s.origin = s.start;
+            s.aim = Aim::None;
+        } else if p.distance(s.origin) < p2touch::WHEEL_DEAD {
+            s.aim = Aim::None;
+        } else {
+            s.armed = true;
+            let d = p - s.origin;
+            s.aim = self.geo.aim(d.x.atan2(-d.y).to_degrees(), s.aim);
+        }
+    }
+
+    fn moved(&mut self, id: u64, p: Vec2) {
+        if self.slide.as_ref().is_some_and(|s| s.id == id) {
+            self.slid(p);
+        } else if let Some((f, aim)) = self.finger.as_mut().filter(|f| f.0 == id) {
+            let _ = f;
+            *aim = self.geo.at(p.x, p.y, *aim);
+        }
+    }
+
+    /// A finger lifted: what that picks, if it closes the wheel.
+    fn lifted(&mut self, id: u64, p: Vec2) -> Option<Aim> {
+        self.moved(id, p);
+        if let Some(s) = self.slide.take_if(|s| s.id == id) {
+            self.tap_mode = !s.armed;
+            return s.armed.then_some(s.aim);
+        }
+        let (_, aim) = self.finger.take_if(|f| f.0 == id)?;
+        // (a weapon without ammo: it stays open)
+        (!matches!(aim, Aim::Slice(i) if !self.weapons[i].usable)).then_some(aim)
+    }
 }
 
 struct Finger {
@@ -86,7 +173,7 @@ pub(crate) struct TouchCtl {
     layout: Layout,
     /// The layout was changed (or read from the file): keep it, whatever the screen.
     custom: bool,
-    screen: Screen,
+    pub(crate) screen: Screen,
     fingers: HashMap<u64, Finger>,
     /// Queued menu tap: moves mouse first, then presses on frame 1 and releases on frame 3
     /// (UWindow ignores Press+Release on the same frame).
@@ -104,6 +191,17 @@ pub(crate) struct TouchCtl {
     down: Vec<Key>,
     /// SAVE or LOAD was tapped: the menu is opening, to go to that page (and for how many frames).
     pub(crate) page: Option<(Action, u32)>,
+    pub(crate) wheel: Option<OpenWheel>,
+    /// The weapon icon was slid from or held (true): the finger and where it went down.
+    want_wheel: Option<(u64, Vec2, bool)>,
+    wheels: u32,
+    /// The weapon picked on the wheel, to switch to.
+    pub(crate) picked: Option<usize>,
+    /// A scene is running that the game lets the player skip.
+    pub(crate) can_skip: bool,
+    was_scene: bool,
+    /// Seconds the skip key stays down.
+    skipping: f32,
     stick: Option<Stick>,
     /// True while a menu owns the input: the overlay is hidden then.
     pub(crate) menu: bool,
@@ -134,6 +232,7 @@ fn layout_path() -> Option<std::path::PathBuf> {
 unsafe extern "C" {
     /// left, right, top, bottom in points; as last read on the main thread.
     fn p2_ios_safe_area(out: *mut f32);
+    fn p2_ios_buzz(kind: i32);
 }
 
 /// The window's safe area insets: left, right, top, bottom (points).
@@ -145,6 +244,14 @@ fn safe_area() -> [f32; 4] {
         p2_ios_safe_area(v.as_mut_ptr());
     }
     v
+}
+
+/// A light tick (0) or a thump (1) under the finger.
+fn buzz(_kind: i32) {
+    #[cfg(target_os = "ios")]
+    unsafe {
+        p2_ios_buzz(_kind);
+    }
 }
 
 impl TouchCtl {
@@ -162,6 +269,13 @@ impl TouchCtl {
             taps: Vec::new(),
             down: Vec::new(),
             page: None,
+            wheel: None,
+            want_wheel: None,
+            wheels: 0,
+            picked: None,
+            can_skip: false,
+            was_scene: false,
+            skipping: 0.0,
             stick: None,
             menu: false,
             menu_back: false,
@@ -176,6 +290,83 @@ impl TouchCtl {
         self.stick = None;
         self.drag = None;
         self.tray = false;
+        self.wheel = None;
+        self.want_wheel = None;
+    }
+
+    pub(crate) fn wants_wheel(&self) -> bool {
+        self.want_wheel.is_some()
+    }
+
+    /// Opens the wheel asked for. Every finger lets go of what it held and counts for nothing until
+    /// it lifts, but for the one that slid. Nothing opens without weapons.
+    pub(crate) fn open_wheel(&mut self, weapons: Vec<Weapon>, current: Option<usize>) {
+        let Some((id, start, held)) = self.want_wheel.take() else { return };
+        if weapons.is_empty() {
+            return;
+        }
+        self.fingers.clear();
+        self.stick = None;
+        self.tray = false;
+        self.wheels += 1;
+        buzz(0);
+        self.wheel = Some(OpenWheel {
+            serial: self.wheels,
+            geo: Wheel::new(weapons.len(), &self.screen),
+            current: weapons.iter().position(|w| Some(w.id) == current),
+            weapons,
+            tap_mode: held,
+            slide: (!held).then_some(Slide { id, start, origin: start, armed: false, aim: Aim::None }),
+            finger: None,
+        });
+    }
+
+    /// The fingers on the open wheel.
+    fn wheel_frame(&mut self, touches: &Touches) {
+        let Some(w) = self.wheel.as_mut() else { return };
+        let before = w.hot();
+        let mut close = None;
+        for t in touches.iter_just_released() {
+            close = close.or(w.lifted(t.id(), t.position()));
+        }
+        for t in touches.iter_just_pressed() {
+            w.finger = Some((t.id(), w.geo.at(t.position().x, t.position().y, Aim::None)));
+        }
+        for t in touches.iter() {
+            w.moved(t.id(), t.position());
+        }
+        // Gone without a lift seen above: a tap within this frame, or canceled by the system.
+        if let Some((id, aim)) = w.finger.filter(|f| touches.get_pressed(f.0).is_none()) {
+            w.finger = None;
+            if touches.just_released(id) && !matches!(aim, Aim::Slice(i) if !w.weapons[i].usable) {
+                close = close.or(Some(aim));
+            }
+        }
+        if w.slide.as_ref().is_some_and(|s| touches.get_pressed(s.id).is_none()) {
+            close = close.or(Some(Aim::Cancel));
+        }
+        let Some(aim) = close else {
+            if w.hot() != before && w.hot() != Aim::None {
+                buzz(0);
+            }
+            return;
+        };
+        if let Aim::Slice(i) = aim {
+            if w.weapons[i].usable {
+                buzz(1);
+                self.picked = Some(w.weapons[i].id).filter(|_| w.current != Some(i));
+            }
+        }
+        self.wheel = None;
+    }
+
+    /// What to set the game's skip key to, while a tap is holding it: the last time, up.
+    pub(crate) fn skip_key(&mut self, dt: f32) -> Option<bool> {
+        if self.skipping <= 0.0 {
+            return None;
+        }
+        self.skipping -= dt.min(0.05);
+        Some(self.skipping > 0.0)
     }
 
     /// Tells the game about the keys that changed: see `down`.
@@ -218,6 +409,7 @@ impl TouchCtl {
             Zone::Button(a) if Action::ICONS.contains(&a) && !f.done => {
                 self.press(a, resolve, out);
             }
+            Zone::Skip if tap => self.skipping = SKIP_SECS,
             Zone::MenuBack if tap => self.taps.push(Key::ESCAPE),
             Zone::Menu if tap => {
                 let pos = (f.last.x * scale, f.last.y * scale);
@@ -237,7 +429,7 @@ impl TouchCtl {
     /// physical pixels. None while the row isn't shown.
     pub(crate) fn text_strip(&self, scale: f32) -> Option<(f32, f32)> {
         let on = cfg!(any(target_os = "android", target_os = "ios")) && !self.menu;
-        on.then(|| (self.screen.row_bottom() * scale, (self.screen.icons_left() - 4.0) * scale))
+        on.then_some(()).filter(|_| !self.can_skip).map(|_| (self.screen.row_bottom() * scale, (self.screen.icons_left() - 4.0) * scale))
     }
 
     pub(crate) fn shows_fps(&self) -> bool {
@@ -356,11 +548,17 @@ pub(crate) fn frame(
     PLAYING.store(!menu, std::sync::atomic::Ordering::Relaxed);
     // A menu opening (or closing) mid-touch must not leave keys held: the matching release would
     // arrive while the game no longer listens (the character kept walking by itself).
-    if menu != was_menu {
+    let scene = ctl.can_skip && !menu;
+    if menu != was_menu || scene != std::mem::replace(&mut ctl.was_scene, scene) {
         ctl.release_all();
     }
-    if menu {
+    if menu || scene {
         ctl.edit = false;
+    }
+    if ctl.wheel.is_some() {
+        ctl.wheel_frame(touches);
+        ctl.sync(&mut out);
+        return out;
     }
     if ctl.edit {
         edit_frame(ctl, touches);
@@ -415,8 +613,10 @@ pub(crate) fn frame(
             Zone::Menu
         } else if let Some(a) = tray {
             Zone::Tray(a)
-        } else if let Some(a) = ctl.layout.hit(p.x, p.y, w, h) {
+        } else if let Some(a) = ctl.layout.hit(p.x, p.y, w, h).filter(|a| !scene || *a == Action::Pause) {
             Zone::Button(a)
+        } else if scene {
+            Zone::Skip
         } else if p.x < w * p2touch::STICK_ZONE && ctl.stick.is_none() {
             ctl.stick = Some(Stick { centre: p, thumb: Vec2::ZERO, marker: p2touch::run_marker(p.y, &screen), running: false });
             Zone::Stick
@@ -467,13 +667,20 @@ pub(crate) fn frame(
 
     // Fingers still down: stick, look drags, holds, menu hover.
     let mut held_now: Vec<Action> = Vec::new();
+    let mut want_wheel = None;
     for t in touches.iter() {
         let p = t.position();
         let Some(f) = ctl.fingers.get_mut(&t.id()) else { continue };
         f.age += dt;
         let d = p - f.last;
         f.last = p;
-        if matches!(f.zone, Zone::Button(a) if Action::ICONS.contains(&a)) && p.distance(f.start) > ICON_SLOP {
+        let slid = p.distance(f.start);
+        if f.zone == Zone::Button(Action::NextWeapon) {
+            if !f.done && slid > p2touch::WHEEL_OPEN_SLIDE {
+                f.done = true;
+                want_wheel = Some((t.id(), f.start, false));
+            }
+        } else if matches!(f.zone, Zone::Button(a) if Action::ICONS.contains(&a)) && slid > ICON_SLOP {
             f.zone = Zone::Look;
         }
         let mut look = f.zone == Zone::Look;
@@ -503,7 +710,11 @@ pub(crate) fn frame(
                         f.done = true;
                     } else if f.age >= secs {
                         f.done = true;
-                        held_now.push(a);
+                        if a == Action::NextWeapon {
+                            want_wheel = Some((t.id(), f.start, true));
+                        } else {
+                            held_now.push(a);
+                        }
                     }
                 }
             }
@@ -518,6 +729,7 @@ pub(crate) fn frame(
             out.events.push(ev(Key::MOUSE_Y, KeyAction::Axis, -d.y * g * look_scale * LOOK_Y));
         }
     }
+    ctl.want_wheel = want_wheel;
     // Both held at once: SAVE wins, so a slip can't throw away progress.
     let saving = ctl.pressed(Action::QuickSave);
     for a in held_now {
@@ -616,6 +828,8 @@ pub(crate) enum OverlayPart {
     /// Editor toolbar button.
     Bar(usize),
     MenuBack,
+    /// "TAP TO SKIP", during a scene.
+    SkipHint,
 }
 
 /// Text children of the parts, which survive level teardown along with their parents.
@@ -699,6 +913,14 @@ fn look_of(ctl: &TouchCtl, part: OverlayPart) -> Option<Look> {
     if ctl.menu {
         return None;
     }
+    if part == OverlayPart::SkipHint {
+        let size = Vec2::new(124.0, 30.0);
+        let centre = Vec2::new(s.w - s.right - 8.0 - size.x * 0.5, s.h - s.bottom - 8.0 - size.y * 0.5);
+        return ctl.can_skip.then(|| Look { size, ..round(centre, 15.0, 0.8) });
+    }
+    if ctl.can_skip && part != OverlayPart::Button(Action::Pause) {
+        return None;
+    }
     let strength = |on: bool| if on { 1.0 } else { p2touch::IDLE_ALPHA };
     match part {
         OverlayPart::Ring => ctl.stick.map(|st| round(st.centre, p2touch::STICK_RADIUS, 0.8)),
@@ -747,7 +969,7 @@ fn look_of(ctl: &TouchCtl, part: OverlayPart) -> Option<Look> {
             Some(l)
         }
         OverlayPart::Bar(i) => ctl.edit.then(|| Look { fill: Color::BLACK.with_alpha(0.6), ..round(bar_pos(i, s), ED_R, 1.0) }),
-        OverlayPart::MenuBack => None,
+        OverlayPart::MenuBack | OverlayPart::SkipHint => None,
     }
 }
 
@@ -781,6 +1003,7 @@ pub(crate) fn overlay_system(
             spawn_part(&mut commands, OverlayPart::Bar(i), t);
         }
         spawn_part(&mut commands, OverlayPart::MenuBack, "BACK");
+        spawn_part(&mut commands, OverlayPart::SkipHint, "TAP TO SKIP");
         return;
     }
     let s = &ctl.screen;
@@ -858,7 +1081,6 @@ mod tests {
             "Fire" => 'f',
             "Jump" => 'j',
             "NextWeapon" => 'n',
-            "PrevWeapon" => 'p',
             _ => return None,
         };
         Key::letter(l)
@@ -880,6 +1102,10 @@ mod tests {
             self.app.update();
             let t = self.app.world().resource::<Touches>();
             let out = frame(&mut self.ctl, t, SIZE, self.menu, 1.0 / 60.0, 1.0, &mut key);
+            if self.ctl.wants_wheel() {
+                let gun = |id: usize| Weapon { id, name: format!("Gun {id}"), ammo: Some(5), usable: id != 13, picture: None };
+                self.ctl.open_wheel((10..20).map(gun).collect(), Some(11));
+            }
             for e in out.events {
                 let n = e.key.name().to_string();
                 match e.action {
@@ -1049,11 +1275,8 @@ mod tests {
         r.step(&[(1, Started, w)]);
         assert!(r.presses.is_empty(), "acts on lifting");
         r.step(&[(1, Ended, w)]);
-        r.step(&[(1, Started, w)]);
-        r.wait(40);
-        r.step(&[(1, Ended, w)]);
         r.wait(2);
-        assert_eq!((r.presses.concat(), r.keys()), ("NP".into(), String::new()));
+        assert_eq!((r.presses.concat(), r.keys()), ("N".into(), String::new()));
         r.step(&[(1, Started, i), (1, Ended, i)]);
         r.step(&[(1, Started, i)]);
         r.wait(40);
@@ -1069,6 +1292,83 @@ mod tests {
         r.step(&[(1, Ended, heart)]);
         assert_eq!(r.execs, did, "a drag uses nothing");
         assert_eq!(r.look, Vec2::ZERO, "there and back");
+    }
+
+    #[test]
+    fn the_wheel_opens_by_sliding_and_lifting_picks() {
+        let mut r = Rig::new();
+        let w = r.at(Action::NextWeapon);
+        let f = r.at(Action::Fire);
+        r.step(&[(1, Started, w), (2, Started, f)]);
+        assert_eq!(r.keys(), "F");
+        r.step(&[(1, Moved, w - Vec2::X * 12.0)]);
+        r.step(&[]);
+        assert!(r.ctl.wheel.is_some() && r.keys().is_empty(), "opens, and FIRE lets go");
+        // Straight up from where it went down.
+        r.step(&[(1, Moved, w - Vec2::Y * 40.0)]);
+        let up = r.ctl.wheel.as_ref().unwrap().hot();
+        assert!(matches!(up, Aim::Slice(4 | 5)), "{up:?}");
+        r.step(&[(1, Moved, w)]);
+        assert_eq!(r.ctl.wheel.as_ref().unwrap().hot(), Aim::Cancel, "back again: nothing");
+        // Onto the wheel: the slice under the thumb.
+        let on = |r: &Rig, i: usize| { let g = r.ctl.wheel.as_ref().unwrap().geo.icon(i); Vec2::new(g.0, g.1) };
+        let p = on(&r, 7);
+        r.step(&[(1, Moved, p)]);
+        r.step(&[(1, Ended, p)]);
+        assert!(r.ctl.wheel.is_none());
+        assert_eq!(r.ctl.picked.take(), Some(17));
+        r.step(&[(2, Ended, f)]);
+        r.wait(2);
+        assert_eq!((r.presses.concat(), r.keys(), r.look), ("F".into(), String::new(), Vec2::ZERO));
+    }
+
+    #[test]
+    fn the_wheel_opens_by_holding_and_a_tap_picks() {
+        let mut r = Rig::new();
+        let w = r.at(Action::NextWeapon);
+        let hold = |r: &mut Rig| {
+            r.step(&[(1, Started, w)]);
+            r.wait(25);
+            r.step(&[(1, Moved, w + Vec2::X * 30.0)]);
+            r.step(&[(1, Ended, w)]);
+            assert!(r.ctl.wheel.as_ref().is_some_and(|w| w.tap_mode), "stays open");
+        };
+        let tap = |r: &mut Rig, p: Vec2| {
+            r.step(&[(1, Started, p)]);
+            r.step(&[(1, Ended, p)]);
+            (r.ctl.wheel.is_some(), r.ctl.picked.take())
+        };
+        hold(&mut r);
+        let on = |r: &Rig, i: usize| { let g = r.ctl.wheel.as_ref().unwrap().geo.icon(i); Vec2::new(g.0, g.1) };
+        let (empty, held, other) = (on(&r, 3), on(&r, 1), on(&r, 8));
+        assert_eq!(tap(&mut r, empty), (true, None), "no ammo");
+        r.step(&[(1, Started, other), (1, Ended, other)]);
+        assert_eq!((r.ctl.wheel.is_some(), r.ctl.picked.take()), (false, Some(18)), "a tap within a frame");
+        hold(&mut r);
+        assert_eq!(tap(&mut r, held), (false, None), "the one in hand");
+        hold(&mut r);
+        assert_eq!(tap(&mut r, Vec2::new(20.0, 200.0)), (false, None), "off it cancels");
+        hold(&mut r);
+        r.menu = true;
+        r.step(&[]);
+        assert!(r.ctl.wheel.is_none() && r.presses.is_empty());
+    }
+
+    #[test]
+    fn a_tap_skips_a_scene() {
+        let mut r = Rig::new();
+        let p = r.at(Action::Fire);
+        r.step(&[(1, Started, p)]);
+        r.ctl.can_skip = true;
+        r.step(&[(1, Moved, p)]);
+        assert_eq!(r.keys(), "", "the scene starting lets go");
+        r.step(&[(1, Ended, p)]);
+        assert_eq!(r.ctl.skip_key(0.01), None, "that finger skips nothing");
+        r.step(&[(1, Started, p)]);
+        r.step(&[(1, Ended, p)]);
+        let keys: Vec<_> = std::iter::from_fn(|| r.ctl.skip_key(1.0 / 60.0)).collect();
+        assert!(keys.len() > 4 && keys[0] && keys.last() == Some(&false), "{keys:?}");
+        assert_eq!((r.presses.concat(), r.look), ("F".into(), Vec2::ZERO));
     }
 
     #[test]
@@ -1109,11 +1409,13 @@ mod tests {
                     ev.push((id as u64, phase, p));
                 }
                 r.menu = rnd(20) == 0;
+                r.ctl.can_skip = rnd(30) == 0;
                 r.ctl.edit = false;
                 r.step(&ev);
             }
             let lift: Vec<_> = (0..3).filter(|i| down[*i]).map(|i| (i as u64, Ended, Vec2::ONE)).collect();
             r.menu = false;
+            r.ctl.can_skip = false;
             r.step(&lift);
             r.wait(4);
             assert_eq!(r.keys(), "", "round {round}");

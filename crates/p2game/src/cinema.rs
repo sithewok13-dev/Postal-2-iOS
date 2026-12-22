@@ -158,6 +158,11 @@ impl Cinema {
         self.view.borrow().as_ref().and_then(|v| v.fade)
     }
 
+    /// Whether a scene is running that the game lets the player skip.
+    pub fn can_skip(&self) -> bool {
+        self.scenes.borrow().values().any(|p| p.is_running() && p.time > 0.0 && p.scene.let_player_skip)
+    }
+
     fn frame(&self, vm: &mut Vm, dt: f32) {
         if self.movie.borrow_mut().tick(dt as f64) {
             self.stats.borrow_mut().movie_frames += 1;

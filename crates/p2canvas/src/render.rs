@@ -336,6 +336,15 @@ fn make_image(lib_tex: &Obj, nearest: bool) -> Option<Image> {
 }
 
 impl RenderCache {
+    /// The texture of a material ("Package.Group.Name") on its own, for drawing it outside the canvas,
+    /// and the material's size.
+    pub fn picture(&mut self, images: &mut Assets<Image>, db: &MaterialDb, path: &str) -> Option<(Handle<Image>, (i32, i32))> {
+        let obj = db.find(path, None)?;
+        let ev = db.evaluate(&obj, crate::canvas::style::NORMAL, 0.0)?;
+        let tex = ev.slots.iter().find_map(|s| if let SlotSource::Texture(t) = &s.source { Some(t) } else { None })?;
+        Some((self.image(images, tex, false)?, db.size(&obj)))
+    }
+
     fn image(&mut self, images: &mut Assets<Image>, tex: &Obj, nearest: bool) -> Option<Handle<Image>> {
         let key = (tex.pkg.name.clone(), tex.export, nearest);
         self.images.entry(key).or_insert_with(|| make_image(tex, nearest).map(|i| images.add(i))).clone()

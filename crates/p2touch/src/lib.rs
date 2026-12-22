@@ -114,10 +114,9 @@ impl Action {
     /// The buttons that are the game's own icons (weapon, item, health), top to bottom.
     pub const ICONS: [Action; 3] = [Action::NextWeapon, Action::UseItem, Action::QuickHealth];
 
-    /// What holding it does, where that is another action.
+    /// What holding it does, where that is another action (the weapon icon's opens the wheel).
     pub fn held(self) -> Action {
         match self {
-            Action::NextWeapon => Action::PrevWeapon,
             Action::UseItem => Action::InvNext,
             a => a,
         }
@@ -229,8 +228,7 @@ impl Action {
     pub fn label_for(command: &str) -> Option<String> {
         let a = Action::ALL.iter().find(|a| a.commands().iter().any(|c| c.eq_ignore_ascii_case(command.trim())))?;
         Some(match a {
-            Action::NextWeapon => "WEAPON ICON".into(),
-            Action::PrevWeapon => "WEAPON ICON (HOLD)".into(),
+            Action::NextWeapon | Action::PrevWeapon => "WEAPON ICON".into(),
             Action::UseItem => "ITEM ICON".into(),
             Action::InvNext => "ITEM ICON (HOLD)".into(),
             Action::QuickHealth => "HEART".into(),
@@ -401,7 +399,7 @@ impl Layout {
             // Not needed in Postal 2 as shipped; the editor can show them.
             (Action::Reload, (mid - 25.0, bottom - TOP_R), false),
             (Action::Use, (mid + 25.0, bottom - TOP_R), false),
-            // The icons do these when held.
+            // The weapon wheel and the item icon, held, do for these.
             (Action::PrevWeapon, (mid - 75.0, bottom - TOP_R), false),
             (Action::InvNext, (mid + 75.0, bottom - TOP_R), false),
         ];
@@ -562,6 +560,112 @@ impl Layout {
             }
         }
         Ok(layout)
+    }
+}
+
+// --- The weapon wheel --------------------------------------------------------------------------
+
+/// Its largest radius, the middle's share of it, and how far the slice pointed at pops out.
+const WHEEL_R1: f32 = 168.0;
+const WHEEL_R0_FRAC: f32 = 0.37;
+pub const WHEEL_POP: f32 = 10.0;
+/// A slice is this many degrees at most; the gap at the bottom, which cancels, this many at least.
+const WHEEL_SLICE_MAX: f32 = 32.0;
+const WHEEL_GAP_MIN: f32 = 40.0;
+/// A slice stays picked until the thumb points this many degrees past its edge.
+const WHEEL_HYST: f32 = 4.0;
+/// The wheel takes touches this far outside it.
+const WHEEL_SLOP: f32 = 14.0;
+/// Sliding this far from the weapon icon opens it; picking starts this far from where the thumb went
+/// down, a point that trails at most this far behind it.
+pub const WHEEL_OPEN_SLIDE: f32 = 10.0;
+pub const WHEEL_DEAD: f32 = 14.0;
+pub const WHEEL_LEASH: f32 = 60.0;
+
+/// What a finger on the wheel points at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Aim {
+    None,
+    /// The gap at the bottom, or off the wheel.
+    Cancel,
+    Slice(usize),
+}
+
+/// The wheel of `n` slices in the middle of the screen, clockwise from the bottom left. Angles are
+/// in degrees, clockwise from straight up.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wheel {
+    pub n: usize,
+    pub centre: (f32, f32),
+    pub r0: f32,
+    pub r1: f32,
+    /// Each slice's width.
+    pub slice: f32,
+}
+
+impl Wheel {
+    pub fn new(n: usize, s: &Screen) -> Wheel {
+        let r1 = WHEEL_R1.min(s.h * 0.5 - WHEEL_POP - MARGIN);
+        Wheel { n, centre: (s.w * 0.5, s.h * 0.5), r0: r1 * WHEEL_R0_FRAC, r1, slice: WHEEL_SLICE_MAX.min((360.0 - WHEEL_GAP_MIN) / n.max(1) as f32) }
+    }
+
+    /// Where the first slice starts.
+    pub fn first_edge(&self) -> f32 {
+        180.0 + (360.0 - self.slice * self.n as f32) * 0.5
+    }
+
+    /// Middle of slice `i`.
+    pub fn angle(&self, i: usize) -> f32 {
+        self.first_edge() + self.slice * (i as f32 + 0.5)
+    }
+
+    /// The slice at an angle; the one pointed at so far keeps a little beyond its edge.
+    pub fn aim(&self, deg: f32, now: Aim) -> Aim {
+        let off = |mid: f32| ((deg - mid + 180.0).rem_euclid(360.0) - 180.0).abs();
+        let (mid, half) = match now {
+            Aim::Slice(i) => (self.angle(i), self.slice * 0.5),
+            Aim::Cancel => (180.0, (360.0 - self.slice * self.n as f32) * 0.5),
+            Aim::None => (0.0, -1000.0),
+        };
+        if off(mid) <= half + WHEEL_HYST {
+            return now;
+        }
+        let i = ((deg - self.first_edge()).rem_euclid(360.0) / self.slice) as usize;
+        if i < self.n { Aim::Slice(i) } else { Aim::Cancel }
+    }
+
+    /// What a finger there is on: nothing in the middle.
+    pub fn at(&self, x: f32, y: f32, now: Aim) -> Aim {
+        let (dx, dy) = (x - self.centre.0, y - self.centre.1);
+        let r = dx.hypot(dy);
+        if r < self.r0 {
+            Aim::None
+        } else if !self.covers(x, y) {
+            Aim::Cancel
+        } else {
+            self.aim(dx.atan2(-dy).to_degrees(), now)
+        }
+    }
+
+    pub fn covers(&self, x: f32, y: f32) -> bool {
+        (x - self.centre.0).hypot(y - self.centre.1) <= self.r1 + WHEEL_POP + WHEEL_SLOP
+    }
+
+    /// Centre and size of slice `i`'s picture. Where slices are narrow, every other one is further
+    /// in, so they can be larger.
+    pub fn icon(&self, i: usize) -> (f32, f32, f32) {
+        let chord = |r: f32, slices: f32| 2.0 * r * (self.slice * slices * 0.5).min(90.0).to_radians().sin();
+        let thick = self.r1 - self.r0;
+        let mid = (self.r0 + self.r1) * 0.5;
+        let one = (chord(mid, 1.0) * 0.8).min(thick * 0.5);
+        let (r, size) = if one >= 34.0 {
+            (mid, one)
+        } else {
+            let size = (chord(self.r0 + thick * 0.27, 2.0) * 0.8).min(thick * 0.38);
+            (if i % 2 == 0 { self.r1 - size * 0.62 } else { self.r0 + size * 0.62 }, size)
+        };
+        let a = self.angle(i).to_radians();
+        (self.centre.0 + r * a.sin(), self.centre.1 - r * a.cos(), size)
     }
 }
 
@@ -756,7 +860,7 @@ mod tests {
             }
             assert!(!s.on_icon(l.button(Action::Map).unwrap()));
         }
-        assert_eq!(Action::label_for("PrevWeapon").as_deref(), Some("WEAPON ICON (HOLD)"));
+        assert_eq!(Action::label_for("PrevWeapon").as_deref(), Some("WEAPON ICON"));
     }
 
     #[test]
@@ -783,6 +887,32 @@ mod tests {
         assert!(Layout::current_text("# Postal 2 touch layout v6\nfps 1").is_some_and(|t| t.contains("fps 1")));
         assert!(Layout::current_text("# Postal 2 touch layout v4").is_none());
         assert_eq!(Action::label_for("toggletohands").as_deref(), Some("HOLSTER"));
+    }
+
+    #[test]
+    fn wheel_slices_are_where_they_are_drawn() {
+        for s in screens() {
+            for n in 1..=32 {
+                let w = Wheel::new(n, &s);
+                assert!(w.centre.1 - w.r1 - WHEEL_POP >= s.top && w.r1 > 150.0);
+                let icons: Vec<_> = (0..n).map(|i| w.icon(i)).collect();
+                for (i, a) in icons.iter().enumerate() {
+                    assert_eq!(w.at(a.0, a.1, Aim::None), Aim::Slice(i), "{n} on {s:?}");
+                    let r = (a.0 - w.centre.0).hypot(a.1 - w.centre.1);
+                    assert!(r - a.2 * 0.5 >= w.r0 && r + a.2 * 0.5 <= w.r1 && a.2 >= 20.0, "{n} on {s:?}: {a:?}");
+                    for b in &icons[i + 1..] {
+                        assert!((a.0 - b.0).hypot(a.1 - b.1) >= a.2.min(b.2) * 0.9, "{n} on {s:?}");
+                    }
+                }
+                assert_eq!(w.at(w.centre.0, w.centre.1 + w.r1 - 5.0, Aim::None), Aim::Cancel);
+                assert_eq!(w.at(w.centre.0, w.centre.1, Aim::None), Aim::None);
+                assert_eq!(w.at(0.0, 0.0, Aim::Slice(0)), Aim::Cancel);
+            }
+        }
+        let w = Wheel::new(10, &screens()[4]);
+        assert_eq!(w.aim(w.angle(3) + 19.0, Aim::Slice(3)), Aim::Slice(3));
+        assert_eq!(w.aim(w.angle(3) + 19.0, Aim::None), Aim::Slice(4));
+        assert!((w.angle(0) - 216.0).abs() < 0.01, "bottom left first");
     }
 
     #[test]

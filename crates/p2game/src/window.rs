@@ -830,6 +830,11 @@ fn tick_script(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, ui: Res<crate::
     if sim.paused {
         return;
     }
+    // The weapon wheel is open: the world holds still.
+    if ui.frozen {
+        p2game::audio::set_world_paused(true);
+        return;
+    }
     // The engine sends TravelPostAccept at login, before the level's first tick; our window
     // front end sends it from its first frame. Hold the world until then, so level-start script
     // (AW intro cinematics unpossessing the player) runs after the day-start setup (#54).

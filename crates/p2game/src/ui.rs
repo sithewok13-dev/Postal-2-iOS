@@ -26,6 +26,8 @@ pub(crate) struct UiInput {
     /// The 3D view is the player's eye, including while a pause menu or screen is up (the
     /// player's own head and glasses stay hidden then, FIDELITY #20).
     pub(crate) player_view: bool,
+    /// The weapon wheel is open: the world holds still.
+    pub(crate) frozen: bool,
 }
 
 /// The front end for the running game (non-send: it holds VM-side state).
@@ -57,7 +59,7 @@ pub(crate) fn install(app: &mut App, sim: &mut Sim, game_root: &std::path::Path)
         crate::smoke::SmokeDriver::new(intro)
     });
     app.insert_resource(crate::touchctl::TouchCtl::load())
-        .add_systems(bevy::prelude::Update, crate::touchctl::overlay_system)
+        .add_systems(bevy::prelude::Update, (crate::touchctl::overlay_system, crate::wheel::wheel_system))
         .init_resource::<crate::perflog::PerfState>()
         .add_systems(bevy::prelude::Update, crate::perflog::perf_system)
         .add_systems(bevy::prelude::Update, crate::perflog::render_tune);
@@ -171,6 +173,7 @@ pub(crate) fn ui_frame(
 ) {
     if sim.travelling || sim.reload {
         touch.release_all();
+        capture.frozen = false;
         return;
     }
     let Ok(mut win) = windows.single_mut() else { return };
@@ -200,11 +203,28 @@ pub(crate) fn ui_frame(
     // Touch controls: menus get taps as clicks, the game gets the stick, the buttons and look drags.
     // Physical pixels per logical point: the UI works in physical pixels, touches come in logical.
     let scale = win.physical_width() as f32 / win.width().max(1.0);
+    touch.can_skip = p2game::cinema::cinema().is_some_and(|c| c.can_skip());
     let touched = crate::touchctl::frame(&mut touch, &touches, (win.width(), win.height()), capture.captured, dt, scale, &mut |c: &str| ui.front.command_key(c));
     let had_touch_ev = !touched.events.is_empty();
     if touched.cheats {
         crate::devmenu::DEV_TOGGLE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+    if let Some(pc) = sim.game.player_controller {
+        let vm = &mut sim.game.world.vm;
+        if touch.wants_wheel() {
+            let (list, current) = crate::wheel::weapons(vm, pc);
+            touch.open_wheel(list, current);
+        }
+        if let Some(w) = touch.picked.take() {
+            crate::wheel::select(vm, pc, w);
+        }
+        // A tap during a scene is the PC game's skip key, down for a moment.
+        if let Some(down) = touch.skip_key(dt) {
+            vm.set_prop(pc, "bWantsToSkip", uscript::vm::Value::Byte(down as u8));
+        }
+    }
+    capture.frozen = touch.wheel.is_some();
+    ui.front.frozen = capture.frozen;
     if !touched.execs.is_empty() {
         if let Some(pc) = sim.game.player_controller {
             for c in &touched.execs {
@@ -219,14 +239,14 @@ pub(crate) fn ui_frame(
         let vm = &sim.game.world.vm;
         if let Some(pc) = sim.game.player_controller {
             let screen = vm.get_prop(pc, "CurrentScreen").and_then(|v| v.as_obj()).filter(|&s| vm.get_prop(s, "bIsRunning").is_some_and(|v| v.as_bool()));
-            if let Some(s) = screen {
-                if let Some(uscript::vm::Value::Array(k)) = vm.get_prop(s, "EndKeys") {
-                    if let Some(k) = k.first() {
-                        let key = p2input::Key(k.as_int() as u8);
-                        events.push(p2input::bevy_map::InputEvent { key, action: p2input::Action::Press, delta: 0.0 });
-                        events.push(p2input::bevy_map::InputEvent { key, action: p2input::Action::Release, delta: 0.0 });
-                    }
-                }
+            // (not while it is on its way out: another press puts that off)
+            if let Some(s) = screen.filter(|&s| !vm.get_prop(s, "bDelayedGoto").is_some_and(|v| v.as_bool())) {
+                let key = match vm.get_prop(s, "EndKeys") {
+                    Some(uscript::vm::Value::Array(k)) if !k.is_empty() => p2input::Key(k[0].as_int() as u8),
+                    _ => p2input::Key::ENTER,
+                };
+                events.push(p2input::bevy_map::InputEvent { key, action: p2input::Action::Press, delta: 0.0 });
+                events.push(p2input::bevy_map::InputEvent { key, action: p2input::Action::Release, delta: 0.0 });
             }
         }
     }

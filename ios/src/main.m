@@ -56,6 +56,20 @@ void p2_ios_safe_area(float *out) {
     for (int i = 0; i < 4; i++) out[i] = atomic_load(&g_safe_area[i]);
 }
 
+// A light tick (0) or a thump (1), from any thread.
+void p2_ios_buzz(int kind) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        static UISelectionFeedbackGenerator *tick;
+        static UIImpactFeedbackGenerator *thump;
+        if (!tick) {
+            tick = [[UISelectionFeedbackGenerator alloc] init];
+            thump = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        }
+        if (kind) [thump impactOccurred];
+        else [tick selectionChanged];
+    });
+}
+
 static void p2_append_line(const char *line) {
     if (g_crash_log_path[0] == '\0' || !line) return;
     int fd = open(g_crash_log_path, O_WRONLY | O_CREAT | O_APPEND, 0644);

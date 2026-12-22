@@ -151,6 +151,8 @@ pub(crate) struct Frontend {
     level_key: usize,
     /// Frames since the level started (the startup map shows the main menu after first render).
     pub frames: u32,
+    /// The player holds still (the weapon wheel is open).
+    pub frozen: bool,
     /// Script-driven player movement (off: fly camera only).
     pub drive_player: bool,
     menu_shown: bool,
@@ -192,7 +194,7 @@ impl Frontend {
         MATERIALS.with(|m| *m.borrow_mut() = Some(db));
         p2game::host::register_level_hook(level_hook);
         level_hook(&game.host, &mut game.world.vm);
-        Frontend { host: None, input, shell, level_key: 0, frames: 0, drive_player, menu_shown: false, map_scripts_menu: None }
+        Frontend { host: None, input, shell, level_key: 0, frames: 0, frozen: false, drive_player, menu_shown: false, map_scripts_menu: None }
     }
 
     /// The key the player has bound to a command (`Fire`, `Jump`, ...), or for `Axis <name> +` or
@@ -422,7 +424,7 @@ impl Frontend {
             input.finish_frame(&mut t, dt);
             drop(input);
             // PlayerTick: PlayerInput (axis remap, mouse smoothing) then PlayerMove (state code).
-            if !out.captured && !vm.objects[pc].deleted {
+            if !out.captured && !self.frozen && !vm.objects[pc].deleted {
                 let r0 = vm.get_prop(pc, "Rotation").cloned();
                 let pj0 = vm.get_prop(pc, "bPressedJump").is_some_and(|v| v.as_bool());
                 let phys0 = vm.get_prop(pc, "Pawn").and_then(|v| v.as_obj()).and_then(|p| vm.get_prop(p, "Physics")).map(|v| v.as_int());
