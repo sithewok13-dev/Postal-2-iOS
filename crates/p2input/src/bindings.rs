@@ -130,6 +130,18 @@ impl Bindings {
         None
     }
 
+    /// First key whose binding (aliases expanded) moves the axis `var` up or down
+    /// (`Axis aBaseY Speed=-1200.0`), whatever the alias is called. Analog axes don't count.
+    pub fn axis_key(&self, var: &str, up: bool) -> Option<Key> {
+        let moves = |piece: &str| {
+            let mut w = piece.split_whitespace();
+            w.next().is_some_and(|v| v.eq_ignore_ascii_case("Axis"))
+                && w.next().is_some_and(|v| v.eq_ignore_ascii_case(var))
+                && w.filter_map(|t| t.split_once('=')).any(|(k, v)| k.eq_ignore_ascii_case("Speed") && v.parse::<f32>().is_ok_and(|v| if up { v > 0.0 } else { v < 0.0 }))
+        };
+        (0..255u8).map(Key).filter(|k| !k.is_axis()).find(|k| self.pieces(*k).iter().any(|p| moves(p) || self.alias(p).is_some_and(|a| a.split('|').any(|a| moves(a.trim())))))
+    }
+
     /// Writes the section back as ini lines (for SaveConfig / `set input`).
     pub fn to_ini_lines(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -199,5 +211,14 @@ mod tests {
         assert_eq!(b.pieces(Key::MOUSE_X), vec!["Count bXAxis", "Axis aMouseX Speed=2.0"]);
         assert_eq!(b.command_key("ShowMenu", 0), Some(Key::ESCAPE));
         assert_eq!(b.command_key("ShowMenu", 1), None);
+    }
+
+    #[test]
+    fn axis_keys_by_what_they_do() {
+        let b = Bindings::from_ini("[Engine.Input]\nAliases[0]=(Command=\"Axis aBaseY  Speed=+1200.0\",alias=\"MoveForward\")\nAliases[1]=(Command=\"Axis aBaseY  Speed=-1200.0\",alias=\"GoBack\")\nW=MoveForward\nS=GoBack\nA=Axis aStrafe Speed=-1200.0\nMouseX=Axis aStrafe Speed=2.0\n");
+        assert_eq!(b.axis_key("aBaseY", true), Key::letter('w'));
+        assert_eq!(b.axis_key("aBaseY", false), Key::letter('s'));
+        assert_eq!(b.axis_key("aStrafe", false), Key::letter('a'));
+        assert_eq!(b.axis_key("aStrafe", true), None);
     }
 }

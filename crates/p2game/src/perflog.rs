@@ -106,17 +106,17 @@ pub(crate) fn perf_system(
             TextColor(Color::srgba(1.0, 1.0, 1.0, 0.72)),
             Node {
                 position_type: PositionType::Absolute,
-                left: Val::Px(12.0),
-                // (under the touch controls' top row)
-                top: Val::Px(58.0),
+                // (clear of the touch controls and the game's own text)
+                left: Val::Px(70.0),
+                bottom: Val::Px(6.0),
                 ..default()
             },
             GlobalZIndex(1001),
-            if touch.menu { Visibility::Hidden } else { Visibility::Visible },
+            if touch.shows_fps() { Visibility::Visible } else { Visibility::Hidden },
         ));
     }
     for (_, mut visibility) in &mut texts {
-        *visibility = if touch.menu { Visibility::Hidden } else { Visibility::Visible };
+        *visibility = if touch.shows_fps() { Visibility::Visible } else { Visibility::Hidden };
     }
 
     let dt_ms = time.delta_secs() * 1000.0;
@@ -130,7 +130,7 @@ pub(crate) fn perf_system(
         let avg = st.total_ms / st.frames as f32;
         let worst = st.worst_ms;
         for (mut t, _) in &mut texts {
-            *t = Text::new(format!("{fps:.0} fps  {avg:.1} ms  peor {worst:.0} ms"));
+            *t = Text::new(format!("{fps:.0} FPS"));
         }
         // Nodos del overlay táctil: visibles/total (para saber si se dibujan).
         let total = overlay.iter().count();

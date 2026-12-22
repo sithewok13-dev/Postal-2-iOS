@@ -177,9 +177,14 @@ impl Frontend {
         let q = input.clone();
         // Script can query input state (ISKEYBIND, BINDING2KEYSTR) from inside an exec function that
         // a key binding is running, while the Input is mutably borrowed; answer from a clone then.
-        ctx.console = Some(Box::new(move |c: &str| match q.try_borrow_mut() {
-            Ok(mut i) => i.console_query(c),
-            Err(_) => SNAPSHOT.with(|s| s.borrow_mut().as_mut().and_then(|i| i.console_query(c))),
+        ctx.console = Some(Box::new(move |c: &str| {
+            if let Some(name) = crate::touchctl::hint_name(c) {
+                return Some(name);
+            }
+            match q.try_borrow_mut() {
+                Ok(mut i) => i.console_query(c),
+                Err(_) => SNAPSHOT.with(|s| s.borrow_mut().as_mut().and_then(|i| i.console_query(c))),
+            }
         }));
         natives::install(ctx);
         natives::register(&mut game.world.vm);
@@ -190,9 +195,14 @@ impl Frontend {
         Frontend { host: None, input, shell, level_key: 0, frames: 0, drive_player, menu_shown: false, map_scripts_menu: None }
     }
 
-    /// Tecla que el jugador tiene asignada a un comando (`Fire`, `Jump`, ...).
+    /// The key the player has bound to a command (`Fire`, `Jump`, ...), or for `Axis <name> +` or
+    /// `-`, to moving that axis up or down.
     pub(crate) fn command_key(&self, command: &str) -> Option<Key> {
-        self.input.try_borrow().ok()?.bindings.command_key(command, 0)
+        let input = self.input.try_borrow().ok()?;
+        if let Some((var, way)) = command.strip_prefix("Axis ").and_then(|c| c.split_once(' ')) {
+            return input.bindings.axis_key(var, way == "+");
+        }
+        input.bindings.command_key(command, 0)
     }
 
     /// Writes `set input` changes to the user User.ini `[Engine.Input]` (UE2 saves on each rebind).

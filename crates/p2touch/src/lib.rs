@@ -9,6 +9,7 @@
 //! ```text
 //! look   <sensitivity>
 //! run    <always run 0|1>
+//! fps    <frame rate shown 0|1>
 //! button <action> <x> <y> <size> <opacity> <visible 0|1>
 //! ```
 //! `x`/`y` are the centre (0..1 of the width/height), `size` the diameter as a fraction of the
@@ -75,12 +76,13 @@ pub enum Action {
     QuickHealth,
     Run,
     Look,
+    Fps,
     Edit,
     Cheats,
 }
 
 impl Action {
-    pub const ALL: [Action; 22] = [
+    pub const ALL: [Action; 23] = [
         Action::Fire,
         Action::AltFire,
         Action::Reload,
@@ -101,12 +103,13 @@ impl Action {
         Action::QuickHealth,
         Action::Run,
         Action::Look,
+        Action::Fps,
         Action::Edit,
         Action::Cheats,
     ];
 
     /// MENU's tray, left to right (the last one is under MENU).
-    pub const TRAY: [Action; 4] = [Action::Cheats, Action::Edit, Action::Look, Action::Run];
+    pub const TRAY: [Action; 5] = [Action::Cheats, Action::Edit, Action::Fps, Action::Look, Action::Run];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -130,6 +133,7 @@ impl Action {
             Action::QuickHealth => "quick_health",
             Action::Run => "run",
             Action::Look => "look",
+            Action::Fps => "fps",
             Action::Edit => "edit",
             Action::Cheats => "cheats",
         }
@@ -145,7 +149,7 @@ impl Action {
             Action::Crouch => "CROUCH",
             Action::Use => "USE",
             Action::Pause => "MENU",
-            Action::Holster => "HANDS",
+            Action::Holster => "HOLSTER",
             Action::Kick => "KICK",
             Action::NextWeapon => "NEXT\nWPN",
             Action::PrevWeapon => "PREV\nWPN",
@@ -158,6 +162,7 @@ impl Action {
             Action::QuickHealth => "HEAL",
             Action::Run => "RUN",
             Action::Look => "LOOK",
+            Action::Fps => "FPS",
             Action::Edit => "EDIT",
             Action::Cheats => "CHEAT",
         }
@@ -173,7 +178,7 @@ impl Action {
             Action::Jump => &["Jump"],
             Action::Crouch => &["Duck"],
             Action::Use => &["Use"],
-            Action::Pause | Action::Cheats | Action::Edit | Action::Run | Action::Look => &[],
+            Action::Pause | Action::Cheats | Action::Edit | Action::Fps | Action::Run | Action::Look => &[],
             Action::Holster => &["ToggleToHands", "SwitchToHands"],
             Action::Kick => &["DoKick", "Kick"],
             Action::NextWeapon => &["NextWeapon"],
@@ -198,13 +203,20 @@ impl Action {
         matches!(self, Action::Fire | Action::AltFire | Action::Crouch | Action::Jump | Action::Kick | Action::Reload | Action::Zipper)
     }
 
-    /// Seconds it must be held to act: SAVE and LOAD (a stray tap does nothing) and MENU's tray.
+    /// Seconds to hold it for its second use: SAVE and LOAD's quick save and load (a tap opens the
+    /// game's own page), and MENU's tray.
     pub fn hold_secs(self) -> Option<f32> {
         match self {
             Action::QuickSave | Action::QuickLoad => Some(0.3),
             Action::Pause => Some(0.45),
             _ => None,
         }
+    }
+
+    /// What to call the control for a game command in the game's own hints ("press ... to ...").
+    pub fn label_for(command: &str) -> Option<String> {
+        let a = Action::ALL.iter().find(|a| a.commands().iter().any(|c| c.eq_ignore_ascii_case(command.trim())))?;
+        Some(a.label().replace('\n', " "))
     }
 
     pub fn parse(s: &str) -> Option<Action> {
@@ -231,6 +243,17 @@ impl Screen {
     /// Height of the top row's centre.
     pub fn top_row(&self) -> f32 {
         self.top + MARGIN + TOP_R
+    }
+
+    /// Left edge of the column of icons the game draws at the right (weapon, item, health): at
+    /// 0.783 of the width on a 956 x 440 screen, which is also where a 4:3 picture would end.
+    pub fn icons_left(&self) -> f32 {
+        (self.w * 0.783).min(self.w * 0.5 + self.h * 2.0 / 3.0 - 27.0)
+    }
+
+    /// Bottom of the top row's buttons: the game's text at the top goes under it.
+    pub fn row_bottom(&self) -> f32 {
+        self.top_row() + TOP_R + GAP
     }
 
     /// Centre of the `i`-th button of MENU's tray (radius `TOP_R`).
@@ -283,6 +306,8 @@ pub struct Layout {
     pub look_sensitivity: f32,
     /// The stick always runs (no run marker).
     pub always_run: bool,
+    /// The frame rate is shown.
+    pub fps: bool,
     pub buttons: Vec<Button>,
 }
 
@@ -297,8 +322,10 @@ impl Default for Layout {
     }
 }
 
-/// First line of the file. Files of another version are ignored (their layout was a different one).
-pub const LAYOUT_HEADER: &str = "# Postal 2 touch layout v5";
+/// First line of the file. Files of another version are ignored (their layout was a different one),
+/// but for v5's settings, which are the same.
+pub const LAYOUT_HEADER: &str = "# Postal 2 touch layout v6";
+const LAYOUT_HEADER_V5: &str = "# Postal 2 touch layout v5";
 
 impl Layout {
     /// The normal layout on this screen.
@@ -313,7 +340,8 @@ impl Layout {
             (Action::Crouch, arc(180.0, ARC_R), ARC_BUTTON_R),
             (Action::Kick, arc(135.0, ARC_R), ARC_BUTTON_R),
             (Action::Jump, arc(90.0, ARC_R), ARC_BUTTON_R),
-            (Action::AltFire, arc(112.0, OUTER_ARC_R), OUTER_BUTTON_R),
+            // (not above KICK: the game's own weapon, item and health icons are there)
+            (Action::AltFire, arc(180.0, OUTER_ARC_R), OUTER_BUTTON_R),
             (Action::Zipper, arc(158.0, OUTER_ARC_R), OUTER_BUTTON_R),
         ];
         // The whole cluster as far right as it goes: FIRE near the edge, but nothing level with
@@ -329,8 +357,9 @@ impl Layout {
         }
         let row = s.top_row();
         let from_left = |i: f32| (left + TOP_R + i * TOP_STEP, row);
-        let from_right = |i: f32| (right - TOP_R - i * TOP_STEP, row);
         let mid = s.w * 0.5;
+        // SAVE and LOAD left of the game's icon column, MENU right of it.
+        let icons = s.icons_left() - GAP - TOP_R;
         let top = [
             (Action::NextWeapon, from_left(0.0), true),
             (Action::PrevWeapon, from_left(1.0), true),
@@ -339,9 +368,9 @@ impl Layout {
             (Action::Map, from_left(4.0), true),
             (Action::QuickHealth, (mid, row), true),
             (Action::Holster, (mid + TOP_STEP, row), true),
-            (Action::QuickSave, from_right(2.0), true),
-            (Action::QuickLoad, from_right(1.0), true),
-            (Action::Pause, from_right(0.0), true),
+            (Action::QuickSave, (icons - TOP_STEP, row), true),
+            (Action::QuickLoad, (icons, row), true),
+            (Action::Pause, (right - TOP_R, row), true),
             // Not needed in Postal 2 as shipped; the editor can show them.
             (Action::Reload, (mid - 25.0, bottom - TOP_R), false),
             (Action::Use, (mid + 25.0, bottom - TOP_R), false),
@@ -356,7 +385,7 @@ impl Layout {
         };
         let mut buttons: Vec<Button> = cluster.iter().map(|&(a, c, r)| button(a, c, r, true)).collect();
         buttons.extend(top.iter().map(|&(a, c, v)| button(a, c, TOP_R, v)));
-        Layout { look_sensitivity: 1.0, always_run: false, buttons }
+        Layout { look_sensitivity: 1.0, always_run: false, fps: false, buttons }
     }
 
     pub fn button(&self, action: Action) -> Option<&Button> {
@@ -440,10 +469,19 @@ impl Layout {
         let mut out = format!("{LAYOUT_HEADER}\n");
         let _ = writeln!(out, "look {:.3}", self.look_sensitivity);
         let _ = writeln!(out, "run {}", self.always_run as u8);
+        let _ = writeln!(out, "fps {}", self.fps as u8);
         for b in &self.buttons {
             let _ = writeln!(out, "button {} {:.4} {:.4} {:.4} {:.2} {}", b.action.name(), b.x, b.y, b.size, b.opacity, b.visible as u8);
         }
         out
+    }
+
+    /// The file's text as `from_text` wants it: None for a version it doesn't know.
+    pub fn current_text(text: &str) -> Option<String> {
+        if text.starts_with(LAYOUT_HEADER) {
+            return Some(text.to_string());
+        }
+        text.starts_with(LAYOUT_HEADER_V5).then(|| text.lines().filter(|l| !l.trim_start().starts_with("button")).collect::<Vec<_>>().join("\n"))
     }
 
     /// Reads the file over `base`: what it doesn't name stays as there. A bad line is an error with
@@ -471,6 +509,7 @@ impl Layout {
             match parts[0] {
                 "look" => layout.look_sensitivity = num(1)?.clamp(0.1, 5.0),
                 "run" => layout.always_run = flag(1)?,
+                "fps" => layout.fps = flag(1)?,
                 "button" => {
                     let action = parts.get(1).and_then(|p| Action::parse(p)).ok_or_else(|| at("unknown action"))?;
                     let existing = layout.button_mut(action).ok_or_else(|| at("not a button that moves"))?;
@@ -488,6 +527,36 @@ impl Layout {
         }
         Ok(layout)
     }
+}
+
+/// The game's text at the top of the screen, which the top row would cover: which of the boxes drawn
+/// (x, y, width, height) belong to it, and how far down to move them. Its later lines come along;
+/// what is right of `right` (the icons), or taller than the row, stays.
+pub fn text_under_row(boxes: &[(f32, f32, f32, f32)], row_bottom: f32, right: f32) -> (Vec<bool>, f32) {
+    let mut moved = vec![false; boxes.len()];
+    let can = |b: &(f32, f32, f32, f32)| b.2 > 0.0 && b.3 > 0.0 && b.3 <= row_bottom && b.0 + b.2 * 0.5 < right;
+    let mut end = f32::MIN;
+    for (m, b) in moved.iter_mut().zip(boxes) {
+        if can(b) && b.1 + b.3 * 0.5 < row_bottom {
+            *m = true;
+            end = end.max(b.1 + b.3);
+        }
+    }
+    loop {
+        let before = end;
+        for (m, b) in moved.iter_mut().zip(boxes) {
+            if !*m && can(b) && b.1 <= before && b.1 + b.3 <= row_bottom * 4.0 {
+                *m = true;
+                end = end.max(b.1 + b.3);
+            }
+        }
+        if end <= before {
+            break;
+        }
+    }
+    let top = moved.iter().zip(boxes).filter(|(m, _)| **m).map(|(_, b)| b.1).fold(f32::MAX, f32::min);
+    let dy = if top < row_bottom { row_bottom - top } else { 0.0 };
+    (moved, dy)
 }
 
 /// How far above a stick started at height `y` the run marker goes, clear of the top row; None if
@@ -625,6 +694,43 @@ mod tests {
             assert!(((m.x - fx) * s.w).hypot((m.y - fy) * s.h) >= FIRE_R + r);
             assert!(s.fits(m.x * s.w, m.y * s.h, r));
         }
+    }
+
+    #[test]
+    fn nothing_covers_the_games_icons() {
+        // Measured on a 956 x 440 iPhone: x 748 to 801, down to 229.
+        let s = screens()[4];
+        assert!((s.icons_left() - 748.0).abs() < 6.0);
+        for b in Layout::standard(&s).buttons.iter().filter(|b| b.visible) {
+            let (x, y, r) = (b.x * s.w, b.y * s.h, b.size * s.min_side() * 0.5);
+            let d = (x - x.clamp(748.0, 801.0)).hypot(y - y.clamp(33.0, 229.0));
+            assert!(d >= r, "{:?} covers them", b.action);
+        }
+    }
+
+    #[test]
+    fn top_text_moves_under_the_row() {
+        let boxes = [
+            (290.0, 25.0, 380.0, 35.0), // first line
+            (290.0, 60.0, 200.0, 35.0), // second, touching the first
+            (290.0, 95.0, 200.0, 35.0), // third
+            (1570.0, 70.0, 100.0, 60.0), // an icon
+            (0.0, 0.0, 2000.0, 921.0),  // a fade over the screen
+            (980.0, 440.0, 40.0, 40.0), // the crosshair
+        ];
+        let (m, dy) = text_under_row(&boxes, 112.0, 1520.0);
+        assert_eq!(m, [true, true, true, false, false, false]);
+        assert_eq!(dy, 87.0);
+        assert_eq!(text_under_row(&boxes[3..], 112.0, 1520.0), (vec![false; 3], 0.0));
+    }
+
+    #[test]
+    fn v5_files_keep_their_settings_only() {
+        let t = Layout::current_text("# Postal 2 touch layout v5\nlook 1.5\nrun 1\nbutton fire 0.1 0.1 0.1 1 1").unwrap();
+        let l = Layout::from_text(&t, Layout::default()).unwrap();
+        assert!(l.always_run && l.look_sensitivity == 1.5 && l.buttons == Layout::default().buttons);
+        assert!(Layout::current_text("# Postal 2 touch layout v4").is_none());
+        assert_eq!(Action::label_for("toggletohands").as_deref(), Some("HOLSTER"));
     }
 
     #[test]

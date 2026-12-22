@@ -135,6 +135,23 @@ fn script_menu_diag(vm: &mut uscript::vm::Vm, frames: u32) {
 #[allow(dead_code)]
 fn script_menu_diag(_vm: &mut uscript::vm::Vm, _frames: u32) {}
 
+/// Clicks the open menu's choice whose text starts with `word` ("Save Game", "Load Game"): any of its
+/// objects of a `...Choice` class, so it doesn't depend on what the menu calls them.
+fn open_page(vm: &mut uscript::vm::Vm, root: Option<uscript::vm::ObjId>, word: &str) -> bool {
+    let Some(menu) = root.and_then(|r| vm.get_prop(r, "MyMenu")).and_then(|v| v.as_obj()) else { return false };
+    let choice = vm.objects[menu].slots.iter().filter_map(|v| if let uscript::vm::Value::Object(o) = v { *o } else { None }).find(|&o| {
+        !vm.objects[o].deleted
+            && vm.classes[vm.objects[o].class].name.contains("Choice")
+            && vm.get_prop(o, "Text").is_some_and(|t| t.as_str().trim_start_matches('&').to_ascii_lowercase().starts_with(word))
+    });
+    let Some(choice) = choice else { return false };
+    let c = vm.objects[choice].class;
+    if let Err(e) = vm.call(c, Some(choice), "Click", vec![uscript::vm::Value::Float(1.0), uscript::vm::Value::Float(1.0)]) {
+        crate::perflog::report(&format!("touch: opening the {word} page: {e}"));
+    }
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ui_frame(
     mut sim: NonSendMut<Sim>,
@@ -231,6 +248,14 @@ pub(crate) fn ui_frame(
         (None, None)
     };
     let out = ui.front.frame(&mut sim.game, FrameInput { events: &events, typed: &typed, mouse: mouse_pos, width: w, height: h, dt });
+    // SAVE or LOAD tapped: the menu it opened goes on to that page.
+    if let Some((action, frames)) = touch.page {
+        let done = out.menu_up && frames >= 2 && open_page(&mut sim.game.world.vm, ui.front.root(), if action == p2touch::Action::QuickSave { "save" } else { "load" });
+        if !done && frames == 90 {
+            crate::perflog::report(&format!("touch: no {action:?} page (menu up: {})", out.menu_up));
+        }
+        touch.page = (!done && frames < 90).then_some((action, frames + 1));
+    }
     touch.menu_back = out.menu_up && ui.front.root().and_then(|root| {
         let vm = &sim.game.world.vm;
         vm.get_prop(root, "MyMenu").and_then(|v| v.as_obj())
@@ -299,6 +324,14 @@ pub(crate) fn ui_frame(
     // effects over the rendered frame, after the HUD.
     draw_scene_titles(w, h);
     hud.0.items = natives::with_context(|ctx| std::mem::take(&mut ctx.canvas.items));
+    // The game's hints at the top go under the touch controls' top row.
+    if let Some((bottom, right)) = touch.text_strip(scale).filter(|_| !out.captured) {
+        let boxes: Vec<_> = hud.0.items.iter().map(|i| (i.x, i.y, i.w, i.h)).collect();
+        let (moved, dy) = p2touch::text_under_row(&boxes, bottom, right);
+        for (it, _) in hud.0.items.iter_mut().zip(moved).filter(|(_, m)| *m) {
+            it.y += dy;
+        }
+    }
     // `P2GAME_ITEMS=frame`: lists the canvas items drawn on that frame.
     if crate::envflags::get("P2GAME_ITEMS").and_then(|s| s.parse::<u32>().ok()) == Some(ui.front.frames) {
         for (i, it) in hud.0.items.iter().enumerate() {

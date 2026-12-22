@@ -4,8 +4,9 @@
 //! - The move stick appears where the left thumb lands. It walks (holding the game's walk key), and
 //!   runs once pushed onto the marker above it, or always with RUN on.
 //! - A drag anywhere else looks, also one that starts on FIRE or the buttons round it.
-//! - SAVE and LOAD act once held, a ring filling round them; sliding off cancels.
-//! - MENU: a tap opens the game's menu, a hold its tray (CHEAT, EDIT, LOOK speed, RUN).
+//! - SAVE and LOAD: a tap opens the game's own page, a hold (a ring filling round them) quick saves
+//!   or loads; sliding off cancels.
+//! - MENU: a tap opens the game's menu, a hold its tray (CHEAT, EDIT, FPS, LOOK speed, RUN).
 //! - While a menu is up every tap is a click at its position (dragging does nothing).
 //! On desktop there are no touches, so nothing here runs.
 
@@ -19,6 +20,12 @@ use p2touch::{Action, Layout, Screen};
 
 /// The walk key's names in the game's bindings (`Shift=Walking`).
 const WALK: [&str; 2] = ["Walking", "Button bRun"];
+/// The stick's ways: the usual names of the game's bindings, then the axis they move, so a way is
+/// found whatever its name is (see `Frontend::command_key`).
+const FORWARD: [&str; 2] = ["MoveForward", "Axis aBaseY +"];
+const BACK: [&str; 3] = ["MoveBackward", "MoveBack", "Axis aBaseY -"];
+const LEFT: [&str; 2] = ["StrafeLeft", "Axis aStrafe -"];
+const RIGHT: [&str; 2] = ["StrafeRight", "Axis aStrafe +"];
 /// Looking up and down against across, as in the other ports (0.40 to 0.49).
 const LOOK_Y: f32 = 0.82;
 /// A press that stays this close (px) and this short (s) is a tap.
@@ -42,10 +49,8 @@ struct Finger {
     age: f32,
     /// A hold already acted (SAVE, LOAD, MENU's tray), or was cancelled by sliding off.
     done: bool,
-    /// Key held by a button, released when the finger lifts.
-    key: Option<Key>,
-    /// Stick commands currently held, with the key each one resolved to.
-    held: Vec<(&'static str, Key)>,
+    /// Keys it holds down.
+    keys: Vec<Key>,
 }
 
 /// The stick while a thumb is on it.
@@ -88,8 +93,13 @@ pub(crate) struct TouchCtl {
     drag: Option<(u64, Action)>,
     /// MENU's tray is open.
     tray: bool,
-    /// Keys to release at the next frame (taps, fingers dropped while the frame could not run).
-    pending_release: Vec<Key>,
+    /// Keys tapped this frame: down for it, up at the next.
+    taps: Vec<Key>,
+    /// Keys the game was told are down. Every frame ends by making them the ones held by fingers
+    /// (and tapped) at that moment, so none can stay down on its own.
+    down: Vec<Key>,
+    /// SAVE or LOAD was tapped: the menu is opening, to go to that page (and for how many frames).
+    pub(crate) page: Option<(Action, u32)>,
     stick: Option<Stick>,
     /// True while a menu owns the input: the overlay is hidden then.
     pub(crate) menu: bool,
@@ -145,7 +155,9 @@ impl TouchCtl {
             selected: None,
             drag: None,
             tray: false,
-            pending_release: Vec::new(),
+            taps: Vec::new(),
+            down: Vec::new(),
+            page: None,
             stick: None,
             menu: false,
             menu_back: false,
@@ -154,22 +166,75 @@ impl TouchCtl {
         }
     }
 
-    fn let_go(&mut self, f: Finger) {
-        self.pending_release.extend(f.key);
-        self.pending_release.extend(f.held.into_iter().map(|(_, k)| k));
-        if f.zone == Zone::Stick {
-            self.stick = None;
-        }
-    }
-
-    /// Drops every finger and queues the release of whatever they held (travel, reload, menus).
+    /// Drops every finger; what they held is let go at the next frame (travel, reload, menus).
     pub(crate) fn release_all(&mut self) {
-        for (_, f) in std::mem::take(&mut self.fingers) {
-            self.let_go(f);
-        }
+        self.fingers.clear();
         self.stick = None;
         self.drag = None;
         self.tray = false;
+    }
+
+    /// Tells the game about the keys that changed: see `down`.
+    fn sync(&mut self, out: &mut TouchFrame) {
+        let mut want: Vec<Key> = std::mem::take(&mut self.taps);
+        want.extend(self.fingers.values().flat_map(|f| f.keys.iter().copied()));
+        want.sort();
+        want.dedup();
+        out.events.extend(self.down.iter().filter(|k| !want.contains(k)).map(|k| ev(*k, KeyAction::Release, 0.0)));
+        out.events.extend(want.iter().filter(|k| !self.down.contains(k)).map(|k| ev(*k, KeyAction::Press, 0.0)));
+        self.down = want;
+    }
+
+    /// Presses a button's key (for this frame at least), or runs its command if it has none.
+    fn press(&mut self, a: Action, resolve: &mut dyn FnMut(&str) -> Option<Key>, out: &mut TouchFrame) -> Option<Key> {
+        let key = a.commands().iter().find_map(|c| resolve(c));
+        if let Some(k) = key {
+            // Down already (another tap within the frame): up first, so it counts as a new press.
+            if self.down.contains(&k) {
+                self.down.retain(|d| *d != k);
+                out.events.push(ev(k, KeyAction::Release, 0.0));
+            }
+            self.taps.push(k);
+        } else if !a.is_hold() {
+            out.execs.extend(a.commands().first());
+        }
+        key
+    }
+
+    /// A finger lifted: a tap acts.
+    fn lift(&mut self, f: Finger, scale: f32, out: &mut TouchFrame) {
+        let tap = (f.last - f.start).length() <= TAP_SLOP_PX && f.age <= TAP_MAX_SECS;
+        match f.zone {
+            Zone::Stick => self.stick = None,
+            Zone::Button(Action::Pause) if !f.done => self.taps.push(Key::ESCAPE),
+            Zone::Button(a @ (Action::QuickSave | Action::QuickLoad)) if !f.done => {
+                self.taps.push(Key::ESCAPE);
+                self.page = Some((a, 0));
+            }
+            Zone::MenuBack if tap => self.taps.push(Key::ESCAPE),
+            Zone::Menu if tap => {
+                let pos = (f.last.x * scale, f.last.y * scale);
+                out.mouse = Some(pos);
+                // Flush any previous tap that already pressed before starting a new one.
+                if self.pending_tap.take().is_some_and(|t| t.frame >= 1) {
+                    out.events.push(ev(Key::LEFT_MOUSE, KeyAction::Release, 0.0));
+                }
+                // Queue Press on frame +1 and Release on frame +3 so UWindow updates MouseWindow first.
+                self.pending_tap = Some(PendingTap { pos, frame: 0 });
+            }
+            _ => {}
+        }
+    }
+
+    /// The game's top text (hints) moves under the top row: strip's bottom and right end, in
+    /// physical pixels. None while the row isn't shown.
+    pub(crate) fn text_strip(&self, scale: f32) -> Option<(f32, f32)> {
+        let on = cfg!(any(target_os = "android", target_os = "ios")) && !self.menu;
+        on.then(|| (self.screen.row_bottom() * scale, (self.screen.icons_left() - 4.0) * scale))
+    }
+
+    pub(crate) fn shows_fps(&self) -> bool {
+        self.layout.fps && !self.menu
     }
 
     /// The screen changed (or its safe area became known): lay the controls out for it.
@@ -208,9 +273,7 @@ impl TouchCtl {
         }
         self.mtime = Some(modified);
         let Ok(text) = std::fs::read_to_string(&path) else { return };
-        if !text.starts_with(p2touch::LAYOUT_HEADER) {
-            return;
-        }
+        let Some(text) = Layout::current_text(&text) else { return };
         match Layout::from_text(&text, Layout::standard(&self.screen)) {
             Ok(l) => {
                 self.layout = l;
@@ -246,19 +309,23 @@ fn ev(key: Key, action: KeyAction, delta: f32) -> InputEvent {
     InputEvent { key, action, delta }
 }
 
-fn release_pending(ctl: &mut TouchCtl, out: &mut TouchFrame) {
-    out.events.extend(ctl.pending_release.drain(..).map(|k| ev(k, KeyAction::Release, 0.0)));
-}
+/// While playing, the game's hints name our buttons instead of keys (`BINDING2KEYSTR "Command" n`).
+static PLAYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Presses a button's key, or runs its command if it has none. Returns the key to release.
-fn press(a: Action, resolve: &mut dyn FnMut(&str) -> Option<Key>, out: &mut TouchFrame) -> Option<Key> {
-    let key = a.commands().iter().find_map(|c| resolve(c));
-    if let Some(k) = key {
-        out.events.push(ev(k, KeyAction::Press, 0.0));
-    } else if !a.is_hold() {
-        out.execs.extend(a.commands().first());
+pub(crate) fn hint_name(query: &str) -> Option<String> {
+    if !cfg!(any(target_os = "android", target_os = "ios")) || !PLAYING.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
     }
-    key
+    let (verb, rest) = query.trim().split_once(char::is_whitespace)?;
+    if !verb.eq_ignore_ascii_case("BINDING2KEYSTR") {
+        return None;
+    }
+    let (command, n) = match rest.trim().strip_prefix('"').and_then(|r| r.split_once('"')) {
+        Some(x) => x,
+        None => rest.trim().split_once(char::is_whitespace).unwrap_or((rest.trim(), "")),
+    };
+    let label = Action::label_for(command)?;
+    Some(if matches!(n.trim(), "" | "0") { label } else { String::new() })
 }
 
 /// Turns this frame's touches into input events. `size` is the window size in the same units as
@@ -279,18 +346,18 @@ pub(crate) fn frame(
     ctl.reload_if_changed(dt);
     let screen = ctl.screen;
     let mut out = TouchFrame { events: Vec::new(), mouse: None, execs: Vec::new(), cheats: false };
-    release_pending(ctl, &mut out);
+    PLAYING.store(!menu, std::sync::atomic::Ordering::Relaxed);
     // A menu opening (or closing) mid-touch must not leave keys held: the matching release would
     // arrive while the game no longer listens (the character kept walking by itself).
     if menu != was_menu {
         ctl.release_all();
-        release_pending(ctl, &mut out);
     }
     if menu {
         ctl.edit = false;
     }
     if ctl.edit {
         edit_frame(ctl, touches);
+        ctl.sync(&mut out);
         return out;
     }
 
@@ -311,12 +378,28 @@ pub(crate) fn frame(
                     out.events.push(ev(Key::LEFT_MOUSE, KeyAction::Release, 0.0));
                 }
             }
+        } else if tap.frame >= 1 {
+            // The menu closed on the press: LEFT_MOUSE is also Fire, so it must not stay down.
+            out.events.push(ev(Key::LEFT_MOUSE, KeyAction::Release, 0.0));
+        }
+    }
+
+    // Lifted fingers, before the new ones: iOS gives a lifted finger's id to the next one at once, so
+    // one frame can hold both.
+    let lifted: Vec<u64> = touches.iter_just_released().map(|t| t.id()).collect();
+    for id in lifted {
+        if let Some(f) = ctl.fingers.remove(&id) {
+            ctl.lift(f, scale, &mut out);
         }
     }
 
     // New fingers: which zone they start in.
     for t in touches.iter_just_pressed() {
         let p = t.position();
+        // (an old finger with this id was canceled within the frame)
+        if ctl.fingers.remove(&t.id()).is_some_and(|f| f.zone == Zone::Stick) {
+            ctl.stick = None;
+        }
         let tray = if ctl.tray { screen.tray_hit(p.x, p.y) } else { None };
         let zone = if menu && ctl.menu_back && p.x < w * 0.15 && p.y < h * 0.20 {
             Zone::MenuBack
@@ -333,13 +416,13 @@ pub(crate) fn frame(
         } else {
             Zone::Look
         };
-        let mut f = Finger { zone, start: p, last: p, age: 0.0, done: false, key: None, held: Vec::new() };
+        let mut f = Finger { zone, start: p, last: p, age: 0.0, done: false, keys: Vec::new() };
         match zone {
             Zone::Tray(Action::Edit) => {
                 ctl.release_all();
                 ctl.edit = true;
                 ctl.selected = None;
-                release_pending(ctl, &mut out);
+                ctl.sync(&mut out);
                 return out;
             }
             Zone::Tray(Action::Cheats) => {
@@ -348,6 +431,10 @@ pub(crate) fn frame(
             }
             Zone::Tray(Action::Run) => {
                 ctl.layout.always_run = !ctl.layout.always_run;
+                ctl.save_layout();
+            }
+            Zone::Tray(Action::Fps) => {
+                ctl.layout.fps = !ctl.layout.fps;
                 ctl.save_layout();
             }
             Zone::Tray(Action::Look) => {
@@ -362,7 +449,7 @@ pub(crate) fn frame(
             Zone::Button(a) => {
                 ctl.tray = false;
                 if a.hold_secs().is_none() {
-                    f.key = press(a, resolve, &mut out);
+                    f.keys.extend(ctl.press(a, resolve, &mut out));
                 }
             }
             Zone::Stick | Zone::Look => ctl.tray = false,
@@ -389,22 +476,15 @@ pub(crate) fn frame(
                 st.running = !always && st.marker.is_some() && p2touch::on_run_marker(off.x, off.y, st.running);
                 st.thumb = off.clamp_length_max(p2touch::STICK_RADIUS);
                 let (fwd, right) = if st.running { (1, 0) } else { p2touch::stick_ways(off.x, off.y) };
-                let mut want: Vec<(&'static str, Key)> = Vec::new();
-                for (on, cmd) in [(fwd > 0, "MoveForward"), (fwd < 0, "MoveBack"), (right < 0, "StrafeLeft"), (right > 0, "StrafeRight")] {
+                f.keys.clear();
+                for (on, names) in [(fwd > 0, &FORWARD[..]), (fwd < 0, &BACK), (right < 0, &LEFT), (right > 0, &RIGHT)] {
                     if on {
-                        want.extend(resolve(cmd).map(|k| (cmd, k)));
+                        f.keys.extend(names.iter().find_map(|c| resolve(c)));
                     }
                 }
                 if (fwd, right) != (0, 0) && !st.running && !always {
-                    want.extend(WALK.iter().find_map(|c| resolve(c)).map(|k| (WALK[0], k)));
+                    f.keys.extend(WALK.iter().find_map(|c| resolve(c)));
                 }
-                for (_, k) in f.held.iter().filter(|x| !want.contains(x)) {
-                    out.events.push(ev(*k, KeyAction::Release, 0.0));
-                }
-                for (_, k) in want.iter().filter(|x| !f.held.contains(x)) {
-                    out.events.push(ev(*k, KeyAction::Press, 0.0));
-                }
-                f.held = want;
             }
             Zone::Button(a) => {
                 look = a.looks();
@@ -435,54 +515,23 @@ pub(crate) fn frame(
             Action::Pause => ctl.tray = true,
             Action::QuickLoad if saving => {}
             _ => {
-                let key = press(a, resolve, &mut out);
-                ctl.pending_release.extend(key);
+                ctl.press(a, resolve, &mut out);
             }
         }
     }
 
-    // Lifted fingers: release what they held; a menu tap becomes a click.
-    let released: Vec<u64> = touches.iter_just_released().map(|t| t.id()).collect();
-    for id in released {
+    // Fingers no longer down: one that came and went within this frame is a tap; any other was
+    // canceled by the system (Control Center, edge swipes, alerts) or its lift was missed.
+    let gone: Vec<u64> = ctl.fingers.keys().copied().filter(|id| touches.get_pressed(*id).is_none()).collect();
+    for id in gone {
         let Some(f) = ctl.fingers.remove(&id) else { continue };
-        let tap = (f.last - f.start).length() <= TAP_SLOP_PX && f.age <= TAP_MAX_SECS;
-        match f.zone {
-            Zone::Button(Action::Pause) if !f.done => {
-                out.events.push(ev(Key::ESCAPE, KeyAction::Press, 0.0));
-                ctl.pending_release.push(Key::ESCAPE);
-            }
-            Zone::MenuBack if tap => {
-                out.events.push(ev(Key::ESCAPE, KeyAction::Press, 0.0));
-                out.events.push(ev(Key::ESCAPE, KeyAction::Release, 0.0));
-            }
-            Zone::Menu if tap => {
-                let pos = (f.last.x * scale, f.last.y * scale);
-                out.mouse = Some(pos);
-                // Flush any previous tap that already pressed before starting a new one.
-                if let Some(prev) = ctl.pending_tap.take() {
-                    if prev.frame >= 1 {
-                        out.events.push(ev(Key::LEFT_MOUSE, KeyAction::Release, 0.0));
-                    }
-                }
-                // Queue Press on frame +1 and Release on frame +3 so UWindow updates MouseWindow first.
-                ctl.pending_tap = Some(PendingTap { pos, frame: 0 });
-            }
-            _ => {}
-        }
-        // Released right away (a tap's own Escape waits for the next frame).
-        out.events.extend(f.key.iter().chain(f.held.iter().map(|(_, k)| k)).map(|k| ev(*k, KeyAction::Release, 0.0)));
-        if f.zone == Zone::Stick {
+        if touches.just_released(id) {
+            ctl.lift(f, scale, &mut out);
+        } else if f.zone == Zone::Stick {
             ctl.stick = None;
         }
     }
-    // Any other finger no longer down (canceled by the system: Control Center, edge swipes, alerts;
-    // or a missed release): let go of it, without a tap.
-    let stale: Vec<u64> = ctl.fingers.keys().copied().filter(|id| touches.get_pressed(*id).is_none()).collect();
-    for id in stale {
-        if let Some(f) = ctl.fingers.remove(&id) {
-            ctl.let_go(f);
-        }
-    }
+    ctl.sync(&mut out);
     out
 }
 
@@ -581,7 +630,29 @@ fn spawn_part(commands: &mut Commands, part: OverlayPart, text: &str) {
         _ => 1002,
     });
     let mut e = commands.spawn((part, z, node, BackgroundColor(Color::NONE), BorderColor::all(Color::NONE), BorderGradient(Vec::new()), Visibility::Hidden));
-    if !text.is_empty() {
+    if part == OverlayPart::RunMarker {
+        // Two chevrons pointing up, each of two strokes: 12 points wide and 5 tall, 5.5 apart.
+        e.with_children(|p| {
+            for (tip, side) in [(-5.5, -1.0), (-5.5, 1.0), (0.0, -1.0), (0.0, 1.0f32)] {
+                let share = |pt: f32| Val::Percent(pt / (2.0 * p2touch::RUN_R - 3.0) * 100.0);
+                let (len, thick) = (6.0f32.hypot(5.0) + 1.5, 2.0);
+                p.spawn((
+                    OverlayChild(part),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: share(p2touch::RUN_R - 1.5 + side * 3.0 - len * 0.5),
+                        top: share(p2touch::RUN_R - 1.5 + tip + 2.5 - thick * 0.5),
+                        width: share(len),
+                        height: share(thick),
+                        border_radius: BorderRadius::MAX,
+                        ..default()
+                    },
+                    UiTransform::from_rotation(Rot2::radians(side * 5.0f32.atan2(6.0))),
+                    BackgroundColor(Color::WHITE),
+                ));
+            }
+        });
+    } else if !text.is_empty() {
         e.with_children(|p| {
             p.spawn((
                 OverlayChild(part),
@@ -648,7 +719,7 @@ fn look_of(ctl: &TouchCtl, part: OverlayPart) -> Option<Look> {
         }),
         OverlayPart::Button(a) => {
             if let Some(i) = Action::TRAY.iter().position(|t| *t == a) {
-                let lit = a == Action::Run && ctl.layout.always_run;
+                let lit = a == Action::Run && ctl.layout.always_run || a == Action::Fps && ctl.layout.fps;
                 let l = round(s.tray(i).into(), p2touch::TOP_R, 1.0);
                 return ctl.tray.then(|| if lit { Look { fill: BLUE.with_alpha(0.55), ..l } } else { l });
             }
@@ -678,6 +749,7 @@ pub(crate) fn overlay_system(
     ctl: Res<TouchCtl>,
     mut parts: Query<(&OverlayPart, &mut Node, &mut Visibility, &mut BackgroundColor, &mut BorderColor, &mut BorderGradient)>,
     mut labels: Query<(&OverlayChild, &mut Text, &mut TextFont, &mut TextColor)>,
+    mut strokes: Query<(&OverlayChild, &mut BackgroundColor), (Without<OverlayPart>, Without<Text>)>,
 ) {
     if !cfg!(any(target_os = "android", target_os = "ios")) {
         return;
@@ -687,7 +759,7 @@ pub(crate) fn overlay_system(
         for p in [OverlayPart::Ring, OverlayPart::RunLine, OverlayPart::Knob, OverlayPart::TrayBack] {
             spawn_part(&mut commands, p, "");
         }
-        spawn_part(&mut commands, OverlayPart::RunMarker, "^^");
+        spawn_part(&mut commands, OverlayPart::RunMarker, "");
         for a in Action::ALL {
             spawn_part(&mut commands, OverlayPart::Button(a), a.label());
         }
@@ -721,6 +793,11 @@ pub(crate) fn overlay_system(
         } else {
             Vec::new()
         }));
+    }
+    for (child, mut color) in &mut strokes {
+        if let Some(l) = look_of(&ctl, child.0) {
+            color.set_if_neq(BackgroundColor(Color::WHITE.with_alpha(l.text)));
+        }
     }
     for (label, mut text, mut font, mut color) in &mut labels {
         let Some(l) = look_of(&ctl, label.0) else { continue };
@@ -760,7 +837,7 @@ mod tests {
     fn key(c: &str) -> Option<Key> {
         let l = match c {
             "MoveForward" => 'w',
-            "MoveBack" => 's',
+            "Axis aBaseY -" => 's',
             "StrafeLeft" => 'a',
             "StrafeRight" => 'd',
             "Walking" => 'q',
@@ -835,6 +912,8 @@ mod tests {
         assert_eq!(r.keys(), "W");
         r.step(&[(1, Moved, p + Vec2::X * 50.0)]);
         assert_eq!(r.keys(), "DQ");
+        r.step(&[(1, Moved, p + Vec2::Y * 50.0)]);
+        assert_eq!(r.keys(), "QS");
         r.step(&[(1, Ended, p)]);
         assert_eq!(r.keys(), "");
         assert!(r.ctl.stick.is_none());
@@ -866,13 +945,17 @@ mod tests {
         r.step(&[(1, Started, s)]);
         r.wait(5);
         r.step(&[(1, Ended, s)]);
-        assert!(r.execs.is_empty(), "a tap saves nothing");
+        assert!(r.execs.is_empty(), "a tap quick saves nothing");
+        assert_eq!((r.ctl.page, r.keys()), (Some((Action::QuickSave, 0)), "Escape".into()), "it opens the menu");
+        r.ctl.page = None;
+        r.step(&[]);
         r.step(&[(2, Started, s)]);
         r.step(&[(2, Moved, s + Vec2::Y * 80.0)]);
         r.step(&[(2, Moved, s)]);
         r.wait(30);
         assert!(r.execs.is_empty(), "sliding off cancels");
         r.step(&[(2, Ended, s)]);
+        assert!(r.ctl.page.is_none());
         r.step(&[(3, Started, s), (4, Started, l)]);
         r.wait(60);
         assert_eq!(r.execs, ["QuickSave"]);
@@ -895,7 +978,7 @@ mod tests {
         r.wait(40);
         r.step(&[(2, Ended, m)]);
         assert!(r.ctl.tray && r.presses.len() == 1);
-        let run = Vec2::from(r.ctl.screen.tray(3));
+        let run = Vec2::from(r.ctl.screen.tray(4));
         r.step(&[(3, Started, run)]);
         r.step(&[(3, Ended, run)]);
         assert!(r.ctl.layout.always_run && r.ctl.tray);
@@ -926,5 +1009,70 @@ mod tests {
         r.step(&[(1, Ended, to)]);
         assert!(r.at(Action::Map).distance(to) >= 52.0);
         assert!(r.presses.is_empty() && r.execs.is_empty());
+    }
+
+    /// iOS reuses a touch's id at once: after a hitch, one frame can hold the old finger's lift and
+    /// the next one's landing.
+    #[test]
+    fn a_finger_replaced_within_a_frame_leaves_nothing_held() {
+        let mut r = Rig::new();
+        let p = Vec2::new(150.0, 280.0);
+        r.step(&[(1, Started, p)]);
+        r.step(&[(1, Moved, p - Vec2::X * 50.0)]);
+        assert_eq!(r.keys(), "AQ");
+        r.step(&[(1, Ended, p), (1, Started, p)]);
+        r.step(&[(1, Ended, p)]);
+        r.wait(3);
+        assert_eq!(r.keys(), "");
+    }
+
+    #[test]
+    fn quick_taps_all_count() {
+        let mut r = Rig::new();
+        let p = r.at(Action::Fire);
+        r.step(&[(1, Started, p), (1, Ended, p)]);
+        assert_eq!(r.keys(), "F", "down for a frame");
+        r.step(&[(1, Started, p)]);
+        r.step(&[(1, Ended, p), (1, Started, p)]);
+        r.step(&[(1, Ended, p)]);
+        assert_eq!((r.presses.len(), r.keys()), (3, String::new()));
+    }
+
+    /// Random touches, lifts, cancels and id reuse: with no finger down, nothing stays held.
+    #[test]
+    fn nothing_stays_held_whatever_the_touches() {
+        let mut r = Rig::new();
+        let mut seed = 7u32;
+        let mut rnd = |n: u32| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) % n
+        };
+        for round in 0..300 {
+            let mut down = [false; 3];
+            for _ in 0..12 {
+                let mut ev = Vec::new();
+                for _ in 0..rnd(5) {
+                    let id = rnd(3) as usize;
+                    let p = Vec2::new(rnd(852) as f32, rnd(393) as f32);
+                    let phase = match (down[id], rnd(4)) {
+                        (false, _) => Started,
+                        (true, 0) => Ended,
+                        (true, 1) => Canceled,
+                        _ => Moved,
+                    };
+                    down[id] = !matches!(phase, Ended | Canceled);
+                    ev.push((id as u64, phase, p));
+                }
+                r.menu = rnd(20) == 0;
+                r.ctl.edit = false;
+                r.step(&ev);
+            }
+            let lift: Vec<_> = (0..3).filter(|i| down[*i]).map(|i| (i as u64, Ended, Vec2::ONE)).collect();
+            r.menu = false;
+            r.step(&lift);
+            r.wait(4);
+            assert_eq!(r.keys(), "", "round {round}");
+            assert!(r.ctl.stick.is_none() && r.ctl.fingers.is_empty());
+        }
     }
 }

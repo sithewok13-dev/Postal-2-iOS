@@ -14,10 +14,10 @@ This repository contains the port source code. Game data is not included.
 
 ## Controls
 
-- **Move:** the stick appears where your left thumb lands. It walks; push it up onto the `^^` marker to run.
+- **Move:** the stick appears where your left thumb lands. It walks; push it up onto the arrows above it to run.
 - **Look:** drag anywhere else. A drag that starts on FIRE or a button around it looks too.
-- **SAVE / LOAD:** hold for a moment (a ring fills) to quick save or quick load. Slide off to cancel.
-- **MENU:** tap for the game menu. Hold for the tray: CHEAT, EDIT (move, resize or hide buttons), LOOK (look speed) and RUN (always run).
+- **SAVE / LOAD:** tap for the game's own save or load page. Hold for a moment (a ring fills) to quick save or quick load. Slide off to cancel.
+- **MENU:** tap for the game menu. Hold for the tray: CHEAT, EDIT (move, resize or hide buttons), FPS (show the frame rate), LOOK (look speed) and RUN (always run).
 
 ## Build
 
@@ -33,6 +33,6 @@ Run the **ios** workflow under GitHub Actions. It builds an unsigned ARM64 IPA o
 ## Troubleshooting
 
 For crashes, include `game_log.txt` from the app's Files folder when reporting an issue.
-Changes made with EDIT, LOOK or RUN are kept in `touch_layout.txt` in the same folder. Delete it and reopen the app to go back to the normal controls.
+Changes made with EDIT, FPS, LOOK or RUN are kept in `touch_layout.txt` in the same folder. Delete it and reopen the app to go back to the normal controls.
 
 POSTAL 2 is a trademark of Running With Scissors. You must provide your own legally obtained game data.
