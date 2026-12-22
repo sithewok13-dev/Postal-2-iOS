@@ -12,6 +12,13 @@ This repository contains the port source code. Game data is not included.
 3. Copy the game data from your own POSTAL 2 PC installation into that folder. Keep the original `System`, `Maps`, `Textures`, `Sounds`, `StaticMeshes`, `Animations`, `Music` and `KarmaData` directories.
 4. Open the app again.
 
+## Controls
+
+- **Move:** the stick appears where your left thumb lands. It walks; push it up onto the `^^` marker to run.
+- **Look:** drag anywhere else. A drag that starts on FIRE or a button around it looks too.
+- **SAVE / LOAD:** hold for a moment (a ring fills) to quick save or quick load. Slide off to cancel.
+- **MENU:** tap for the game menu. Hold for the tray: CHEAT, EDIT (move, resize or hide buttons), LOOK (look speed) and RUN (always run).
+
 ## Build
 
 Run the **ios** workflow under GitHub Actions. It builds an unsigned ARM64 IPA on macOS and uploads it as the `postal2-ios-ipa` artifact.
@@ -26,6 +33,6 @@ Run the **ios** workflow under GitHub Actions. It builds an unsigned ARM64 IPA o
 ## Troubleshooting
 
 For crashes, include `game_log.txt` from the app's Files folder when reporting an issue.
-The touch layout can be edited in `touch_layout.txt` in the same folder.
+Changes made with EDIT, LOOK or RUN are kept in `touch_layout.txt` in the same folder. Delete it and reopen the app to go back to the normal controls.
 
 POSTAL 2 is a trademark of Running With Scissors. You must provide your own legally obtained game data.

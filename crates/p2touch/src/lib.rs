@@ -1,20 +1,58 @@
-//! Controles táctiles de Postal 2 para Android.
+//! Touch controls layout for Postal 2, without Bevy, so it can be tested with `cargo test -p p2touch`.
 //!
-//! Sin dependencias y sin Bevy: el diseño es datos puros (posiciones normalizadas 0..1 de la pantalla),
-//! así que se puede probar con `cargo test -p p2touch` y se integra después en la capa de input.
+//! Follows the touch standard of the Half-Life, DOOM 3 and Jedi Knight iOS ports: the move stick
+//! appears where the left thumb lands and walks, or runs once pushed onto the run marker above it;
+//! a drag anywhere else looks; FIRE sits bottom right with an arc of buttons round it; small
+//! buttons in a row along the top; MENU held opens a tray. Distances are in points.
 //!
-//! Formato del archivo de diseño (una entrada por línea, `#` para comentarios):
+//! Layout file (one entry per line, `#` for comments), written once something is changed:
 //! ```text
-//! stick  <x> <y> <size> <opacity> <visible 0|1>
 //! look   <sensitivity>
+//! run    <always run 0|1>
 //! button <action> <x> <y> <size> <opacity> <visible 0|1>
 //! ```
-//! `x`/`y` son el centro del control (0..1 del ancho/alto), `size` es el diámetro como fracción del
-//! lado menor de la pantalla, `opacity` de 0 a 1.
+//! `x`/`y` are the centre (0..1 of the width/height), `size` the diameter as a fraction of the
+//! screen's short side, `opacity` 0 to 1.
 
 use std::fmt::Write as _;
 
-/// Acciones del juego que puede disparar un botón. Los nombres coinciden con el archivo de diseño.
+/// The stick shows up for a thumb landing in this left part of the screen.
+pub const STICK_ZONE: f32 = 0.42;
+pub const STICK_RADIUS: f32 = 60.0;
+pub const STICK_KNOB: f32 = 24.0;
+pub const STICK_DEADZONE: f32 = 0.30;
+/// The run marker: its radius, how far above the stick's centre it is, and how far up (and within
+/// how many degrees of straight up) the thumb must be to start and to keep running.
+pub const RUN_R: f32 = 15.0;
+pub const RUN_DIST: f32 = 100.0;
+pub const RUN_MIN_DIST: f32 = 76.0;
+const RUN_ON: f32 = 70.0;
+const RUN_OFF: f32 = 60.0;
+const RUN_CONE: f32 = 30.0;
+const RUN_CONE_OFF: f32 = 40.0;
+/// A button takes touches this far outside its edge.
+pub const TOUCH_SLOP: f32 = 6.0;
+/// Untouched buttons are this strong.
+pub const IDLE_ALPHA: f32 = 0.65;
+pub const TOP_R: f32 = 22.0;
+const TOP_STEP: f32 = 50.0;
+const MARGIN: f32 = 8.0;
+const FIRE_R: f32 = 42.0;
+const FIRE_X: f32 = 76.0;
+const FIRE_Y: f32 = 58.0;
+const FIRE_EDGE: f32 = 16.0;
+const ARC_R: f32 = 115.0;
+const ARC_BUTTON_R: f32 = 30.0;
+const OUTER_ARC_R: f32 = 180.0;
+const OUTER_BUTTON_R: f32 = 28.0;
+/// Half height of the screen's middle band, where the Dynamic Island is.
+const ISLAND_BAND: f32 = 70.0;
+/// Least gap between two buttons after a drop in the editor.
+const GAP: f32 = 4.0;
+/// LOOK's steps (a tap goes to the next one).
+const LOOK_STEPS: [f32; 8] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0];
+
+/// What a button does. The names are the ones in the layout file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Fire,
@@ -30,16 +68,19 @@ pub enum Action {
     PrevWeapon,
     Map,
     QuickSave,
+    QuickLoad,
     InvNext,
     UseItem,
     Zipper,
     QuickHealth,
-    Cheats,
+    Run,
+    Look,
     Edit,
+    Cheats,
 }
 
 impl Action {
-    pub const ALL: [Action; 19] = [
+    pub const ALL: [Action; 22] = [
         Action::Fire,
         Action::AltFire,
         Action::Reload,
@@ -53,13 +94,19 @@ impl Action {
         Action::PrevWeapon,
         Action::Map,
         Action::QuickSave,
+        Action::QuickLoad,
         Action::InvNext,
         Action::UseItem,
         Action::Zipper,
         Action::QuickHealth,
-        Action::Cheats,
+        Action::Run,
+        Action::Look,
         Action::Edit,
+        Action::Cheats,
     ];
+
+    /// MENU's tray, left to right (the last one is under MENU).
+    pub const TRAY: [Action; 4] = [Action::Cheats, Action::Edit, Action::Look, Action::Run];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -76,17 +123,48 @@ impl Action {
             Action::PrevWeapon => "prev_weapon",
             Action::Map => "map",
             Action::QuickSave => "quick_save",
+            Action::QuickLoad => "quick_load",
             Action::InvNext => "inv_next",
             Action::UseItem => "use_item",
             Action::Zipper => "zipper",
             Action::QuickHealth => "quick_health",
-            Action::Cheats => "cheats",
+            Action::Run => "run",
+            Action::Look => "look",
             Action::Edit => "edit",
+            Action::Cheats => "cheats",
         }
     }
 
-    /// Nombres de comando del juego (el primero que tenga tecla asignada gana). Son los `exec`
-    /// reales de Postal 2; si ninguno tiene tecla se ejecuta el primero directamente.
+    /// The text on the button.
+    pub fn label(self) -> &'static str {
+        match self {
+            Action::Fire => "FIRE",
+            Action::AltFire => "ALT",
+            Action::Reload => "RELOAD",
+            Action::Jump => "JUMP",
+            Action::Crouch => "CROUCH",
+            Action::Use => "USE",
+            Action::Pause => "MENU",
+            Action::Holster => "HANDS",
+            Action::Kick => "KICK",
+            Action::NextWeapon => "NEXT\nWPN",
+            Action::PrevWeapon => "PREV\nWPN",
+            Action::Map => "MAP",
+            Action::QuickSave => "SAVE",
+            Action::QuickLoad => "LOAD",
+            Action::InvNext => "NEXT\nITEM",
+            Action::UseItem => "USE\nITEM",
+            Action::Zipper => "ZIPPER",
+            Action::QuickHealth => "HEAL",
+            Action::Run => "RUN",
+            Action::Look => "LOOK",
+            Action::Edit => "EDIT",
+            Action::Cheats => "CHEAT",
+        }
+    }
+
+    /// The game's own `exec` names (the first one bound to a key wins; if none is, the first one is
+    /// run directly). None for the overlay's own buttons.
     pub fn commands(self) -> &'static [&'static str] {
         match self {
             Action::Fire => &["Fire"],
@@ -95,13 +173,14 @@ impl Action {
             Action::Jump => &["Jump"],
             Action::Crouch => &["Duck"],
             Action::Use => &["Use"],
-            Action::Pause | Action::Cheats | Action::Edit => &[],
+            Action::Pause | Action::Cheats | Action::Edit | Action::Run | Action::Look => &[],
             Action::Holster => &["ToggleToHands", "SwitchToHands"],
             Action::Kick => &["DoKick", "Kick"],
             Action::NextWeapon => &["NextWeapon"],
             Action::PrevWeapon => &["PrevWeapon"],
             Action::Map => &["QuickUseMap", "UseMap"],
             Action::QuickSave => &["QuickSave"],
+            Action::QuickLoad => &["QuickLoad"],
             Action::InvNext => &["InventoryNext", "NextItem"],
             Action::UseItem => &["InventoryActivate", "ActivateInventoryItem"],
             Action::Zipper => &["UseZipper"],
@@ -109,18 +188,82 @@ impl Action {
         }
     }
 
-    /// Primer comando (compatibilidad).
-    pub fn command(self) -> &'static str {
-        self.commands().first().copied().unwrap_or("")
-    }
-
-    /// Botones que se mantienen mientras el dedo está abajo (el resto son toques únicos).
+    /// Held for as long as the finger is down (the rest are single taps).
     pub fn is_hold(self) -> bool {
         matches!(self, Action::Fire | Action::AltFire | Action::Crouch | Action::Jump)
     }
 
+    /// A drag that starts on it also looks round, so aiming goes on while firing.
+    pub fn looks(self) -> bool {
+        matches!(self, Action::Fire | Action::AltFire | Action::Crouch | Action::Jump | Action::Kick | Action::Reload | Action::Zipper)
+    }
+
+    /// Seconds it must be held to act: SAVE and LOAD (a stray tap does nothing) and MENU's tray.
+    pub fn hold_secs(self) -> Option<f32> {
+        match self {
+            Action::QuickSave | Action::QuickLoad => Some(0.3),
+            Action::Pause => Some(0.45),
+            _ => None,
+        }
+    }
+
     pub fn parse(s: &str) -> Option<Action> {
         Action::ALL.iter().copied().find(|a| a.name() == s)
+    }
+}
+
+/// The screen in points, and its safe area's insets.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Screen {
+    pub w: f32,
+    pub h: f32,
+    pub left: f32,
+    pub right: f32,
+    pub top: f32,
+    pub bottom: f32,
+}
+
+impl Screen {
+    pub fn min_side(&self) -> f32 {
+        self.w.min(self.h).max(1.0)
+    }
+
+    /// Height of the top row's centre.
+    pub fn top_row(&self) -> f32 {
+        self.top + MARGIN + TOP_R
+    }
+
+    /// Centre of the `i`-th button of MENU's tray (radius `TOP_R`).
+    pub fn tray(&self, i: usize) -> (f32, f32) {
+        let back = (Action::TRAY.len() - 1 - i) as f32;
+        (self.w - self.right - MARGIN - TOP_R - back * TOP_STEP, self.top_row() + TOP_STEP + 6.0)
+    }
+
+    pub fn tray_hit(&self, x: f32, y: f32) -> Option<Action> {
+        // The buttons' touch areas meet, so the whole backing belongs to its nearest button.
+        let (i, d) = (0..Action::TRAY.len())
+            .map(|i| {
+                let c = self.tray(i);
+                (i, (x - c.0).hypot(y - c.1))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        (d <= TOP_R + TOUCH_SLOP).then_some(Action::TRAY[i])
+    }
+
+    /// Whether a button there is clear of the screen's edges, corners, island and home bar.
+    fn fits(&self, x: f32, y: f32, r: f32) -> bool {
+        let top = self.top + MARGIN;
+        if y - r < top - 0.5 || y + r > self.h - self.bottom - MARGIN + 0.5 {
+            return false;
+        }
+        let (l, rt) = if (y - self.h * 0.5).abs() < ISLAND_BAND + r {
+            (self.left, self.right)
+        } else if y - r < top + 30.0 {
+            (self.left + MARGIN, self.right + MARGIN)
+        } else {
+            (FIRE_EDGE, FIRE_EDGE)
+        };
+        x - r >= l - 0.5 && x + r <= self.w - rt + 0.5
     }
 }
 
@@ -134,21 +277,12 @@ pub struct Button {
     pub visible: bool,
 }
 
-/// Joystick virtual para moverse (el único stick; la cámara va por arrastre, sin stick de cámara).
-#[derive(Debug, Clone, PartialEq)]
-pub struct Stick {
-    pub x: f32,
-    pub y: f32,
-    pub size: f32,
-    pub opacity: f32,
-    pub visible: bool,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Layout {
-    pub stick: Stick,
-    /// Sensibilidad del arrastre de cámara en la mitad derecha de la pantalla.
+    /// Multiplies the look drag.
     pub look_sensitivity: f32,
+    /// The stick always runs (no run marker).
+    pub always_run: bool,
     pub buttons: Vec<Button>,
 }
 
@@ -157,57 +291,72 @@ fn clamp01(v: f32) -> f32 {
 }
 
 impl Default for Layout {
-    /// Diseño de `Postal2-touch/layout.png` (coordenadas del centro y tamaño en fracción de la altura).
-    /// Holster y PrevWeapon no tienen icono en el diseño: quedan ocultos por defecto.
+    /// For a 6.1" iPhone in landscape; the game uses `standard` with the real screen.
     fn default() -> Self {
-        let b = |action, x, y, size, visible| Button { action, x, y, size, opacity: 0.8, visible };
-        Layout {
-            stick: Stick { x: 0.106, y: 0.794, size: 0.235, opacity: 0.8, visible: true },
-            look_sensitivity: 1.0,
-            buttons: vec![
-                b(Action::Fire, 0.890, 0.780, 0.20, true),
-                b(Action::AltFire, 0.770, 0.915, 0.11, true),
-                b(Action::Jump, 0.950, 0.575, 0.12, true),
-                b(Action::Kick, 0.775, 0.715, 0.12, true),
-                b(Action::Crouch, 0.665, 0.880, 0.11, true),
-                b(Action::NextWeapon, 0.860, 0.545, 0.10, true),
-                b(Action::PrevWeapon, 0.860, 0.420, 0.09, true),
-                b(Action::UseItem, 0.050, 0.400, 0.10, true),
-                b(Action::InvNext, 0.050, 0.520, 0.10, true),
-                b(Action::Zipper, 0.165, 0.520, 0.10, true),
-                b(Action::Map, 0.200, 0.075, 0.085, true),
-                b(Action::QuickSave, 0.285, 0.075, 0.085, true),
-                b(Action::QuickHealth, 0.370, 0.075, 0.085, true),
-                b(Action::Cheats, 0.790, 0.060, 0.075, true),
-                b(Action::Edit, 0.880, 0.060, 0.075, true),
-                b(Action::Pause, 0.964, 0.060, 0.075, true),
-                b(Action::Holster, 0.560, 0.920, 0.085, true),
-                b(Action::Reload, 0.45, 0.92, 0.08, false),
-                b(Action::Use, 0.40, 0.92, 0.08, false),
-            ],
-        }
+        Layout::standard(&Screen { w: 852.0, h: 393.0, left: 59.0, right: 59.0, top: 0.0, bottom: 21.0 })
     }
 }
 
-/// Cabecera del formato. La versión sirve para reescribir diseños viejos (ver `TouchCtl::load`).
-pub const LAYOUT_HEADER: &str = "# Postal 2 touch layout v4";
+/// First line of the file. Files of another version are ignored (their layout was a different one).
+pub const LAYOUT_HEADER: &str = "# Postal 2 touch layout v5";
 
 impl Layout {
-    /// Mueve un control (centro normalizado 0..1).
-    pub fn move_stick(&mut self, x: f32, y: f32) {
-        self.stick.x = clamp01(x);
-        self.stick.y = clamp01(y);
-    }
-
-    /// Cambia el tamaño de un control multiplicando por `factor`.
-    pub fn scale_stick(&mut self, factor: f32) {
-        self.stick.size = (self.stick.size * factor).clamp(0.1, 0.6);
-    }
-
-    pub fn scale_button(&mut self, action: Action, factor: f32) {
-        if let Some(b) = self.button_mut(action) {
-            b.size = (b.size * factor).clamp(0.04, 0.5);
+    /// The normal layout on this screen.
+    pub fn standard(s: &Screen) -> Layout {
+        let left = s.left + MARGIN;
+        let right = s.w - s.right - MARGIN;
+        let bottom = s.h - s.bottom - MARGIN;
+        let (fx, fy) = (right - FIRE_X + MARGIN, bottom - FIRE_Y + MARGIN);
+        let arc = |deg: f32, dist: f32| (fx + dist * deg.to_radians().cos(), fy - dist * deg.to_radians().sin());
+        let mut cluster = [
+            (Action::Fire, (fx, fy), FIRE_R),
+            (Action::Crouch, arc(180.0, ARC_R), ARC_BUTTON_R),
+            (Action::Kick, arc(135.0, ARC_R), ARC_BUTTON_R),
+            (Action::Jump, arc(90.0, ARC_R), ARC_BUTTON_R),
+            (Action::AltFire, arc(112.0, OUTER_ARC_R), OUTER_BUTTON_R),
+            (Action::Zipper, arc(158.0, OUTER_ARC_R), OUTER_BUTTON_R),
+        ];
+        // The whole cluster as far right as it goes: FIRE near the edge, but nothing level with
+        // the Dynamic Island outside the safe area.
+        let mut dx = s.w - FIRE_EDGE - FIRE_R - fx;
+        for (_, c, r) in &cluster {
+            if (c.1 - s.h * 0.5).abs() < ISLAND_BAND + r {
+                dx = dx.min(s.w - s.right - (c.0 + r));
+            }
         }
+        for (_, c, _) in &mut cluster {
+            c.0 += dx.max(0.0);
+        }
+        let row = s.top_row();
+        let from_left = |i: f32| (left + TOP_R + i * TOP_STEP, row);
+        let from_right = |i: f32| (right - TOP_R - i * TOP_STEP, row);
+        let mid = s.w * 0.5;
+        let top = [
+            (Action::NextWeapon, from_left(0.0), true),
+            (Action::PrevWeapon, from_left(1.0), true),
+            (Action::UseItem, from_left(2.0), true),
+            (Action::InvNext, from_left(3.0), true),
+            (Action::Map, from_left(4.0), true),
+            (Action::QuickHealth, (mid, row), true),
+            (Action::Holster, (mid + TOP_STEP, row), true),
+            (Action::QuickSave, from_right(2.0), true),
+            (Action::QuickLoad, from_right(1.0), true),
+            (Action::Pause, from_right(0.0), true),
+            // Not needed in Postal 2 as shipped; the editor can show them.
+            (Action::Reload, (mid - 25.0, bottom - TOP_R), false),
+            (Action::Use, (mid + 25.0, bottom - TOP_R), false),
+        ];
+        let button = |action, c: (f32, f32), r: f32, visible| Button {
+            action,
+            x: c.0 / s.w.max(1.0),
+            y: c.1 / s.h.max(1.0),
+            size: 2.0 * r / s.min_side(),
+            opacity: 1.0,
+            visible,
+        };
+        let mut buttons: Vec<Button> = cluster.iter().map(|&(a, c, r)| button(a, c, r, true)).collect();
+        buttons.extend(top.iter().map(|&(a, c, v)| button(a, c, TOP_R, v)));
+        Layout { look_sensitivity: 1.0, always_run: false, buttons }
     }
 
     pub fn button(&self, action: Action) -> Option<&Button> {
@@ -218,182 +367,153 @@ impl Layout {
         self.buttons.iter_mut().find(|b| b.action == action)
     }
 
-    /// Mueve un botón; las coordenadas se limitan a la pantalla.
-    pub fn set_position(&mut self, action: Action, x: f32, y: f32) -> bool {
-        match self.button_mut(action) {
-            Some(b) => {
-                b.x = clamp01(x);
-                b.y = clamp01(y);
-                true
-            }
-            None => false,
+    pub fn scale_button(&mut self, action: Action, factor: f32) {
+        if let Some(b) = self.button_mut(action) {
+            b.size = (b.size * factor).clamp(0.04, 0.5);
         }
     }
 
-    pub fn set_size(&mut self, action: Action, size: f32) -> bool {
-        match self.button_mut(action) {
-            Some(b) => {
-                b.size = size.clamp(0.04, 0.5);
-                true
-            }
-            None => false,
+    pub fn set_position(&mut self, action: Action, x: f32, y: f32) {
+        if let Some(b) = self.button_mut(action) {
+            b.x = clamp01(x);
+            b.y = clamp01(y);
         }
     }
 
-    pub fn set_opacity(&mut self, action: Action, opacity: f32) -> bool {
-        match self.button_mut(action) {
-            Some(b) => {
-                b.opacity = clamp01(opacity);
-                true
-            }
-            None => false,
+    pub fn set_visible(&mut self, action: Action, visible: bool) {
+        if let Some(b) = self.button_mut(action) {
+            b.visible = visible;
         }
     }
 
-    pub fn set_visible(&mut self, action: Action, visible: bool) -> bool {
-        match self.button_mut(action) {
-            Some(b) => {
-                b.visible = visible;
-                true
-            }
-            None => false,
-        }
+    /// The next LOOK step after the current one, round to the first.
+    pub fn next_look(&mut self) {
+        let now = self.look_sensitivity;
+        self.look_sensitivity = LOOK_STEPS.iter().copied().find(|s| *s > now + 0.01).unwrap_or(LOOK_STEPS[0]);
     }
 
-    /// Botón visible bajo el toque (px, py) en una pantalla de w×h píxeles. Si hay varios, gana el más cercano al centro.
+    /// Visible button under a touch (points); the nearest one if several.
     pub fn hit(&self, px: f32, py: f32, w: f32, h: f32) -> Option<Action> {
-        let min_side = w.min(h);
-        let mut best: Option<(Action, f32)> = None;
-        for b in self.buttons.iter().filter(|b| b.visible) {
-            let cx = b.x * w;
-            let cy = b.y * h;
-            let radius = b.size * min_side * 0.5;
-            let d2 = (px - cx).powi(2) + (py - cy).powi(2);
-            if d2 <= radius * radius && best.map_or(true, |(_, bd)| d2 < bd) {
-                best = Some((b.action, d2));
+        self.hit_where(px, py, w, h, |b| b.visible)
+    }
+
+    /// The same, hidden buttons too (the editor).
+    pub fn hit_any(&self, px: f32, py: f32, w: f32, h: f32) -> Option<Action> {
+        self.hit_where(px, py, w, h, |_| true)
+    }
+
+    fn hit_where(&self, px: f32, py: f32, w: f32, h: f32, take: impl Fn(&Button) -> bool) -> Option<Action> {
+        self.buttons
+            .iter()
+            .filter(|b| take(b))
+            .map(|b| (b, (px - b.x * w).hypot(py - b.y * h)))
+            .filter(|(b, d)| *d <= b.size * w.min(h) * 0.5 + TOUCH_SLOP)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(b, _)| b.action)
+    }
+
+    /// Moves a dropped (or resized) button the least it takes to be clear of the screen's edges, the
+    /// other visible buttons and `avoid` (circles: x, y, radius). Left alone if there is no room.
+    pub fn settle(&mut self, action: Action, s: &Screen, avoid: &[(f32, f32, f32)]) {
+        let m = s.min_side();
+        let Some(b) = self.button(action) else { return };
+        let (x0, y0, r) = (b.x * s.w, b.y * s.h, b.size * m * 0.5);
+        let mut others: Vec<(f32, f32, f32)> =
+            self.buttons.iter().filter(|b| b.visible && b.action != action).map(|b| (b.x * s.w, b.y * s.h, b.size * m * 0.5)).collect();
+        others.extend_from_slice(avoid);
+        let clear = |x: f32, y: f32| s.fits(x, y, r) && others.iter().all(|o| (x - o.0).hypot(y - o.1) >= r + o.2 + GAP - 0.5);
+        for ring in 0..240 {
+            let rad = ring as f32 * 2.0;
+            let steps = if ring == 0 { 1 } else { (std::f32::consts::PI * rad).ceil() as usize };
+            for k in 0..steps {
+                let a = std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * k as f32 / steps as f32;
+                let (x, y) = (x0 + rad * a.cos(), y0 + rad * a.sin());
+                if clear(x, y) {
+                    self.set_position(action, x / s.w, y / s.h);
+                    return;
+                }
             }
         }
-        best.map(|(a, _)| a)
     }
 
-    /// Ejes del stick virtual (-1..1) para un toque en `touch` con el centro del stick en `center`.
-    /// Devuelve (0, 0) dentro de la zona muerta. Radio en píxeles.
-    pub fn stick_axes(center: (f32, f32), touch: (f32, f32), radius_px: f32) -> (f32, f32) {
-        const DEADZONE: f32 = 0.15;
-        if radius_px <= 0.0 {
-            return (0.0, 0.0);
-        }
-        let dx = (touch.0 - center.0) / radius_px;
-        let dy = (touch.1 - center.1) / radius_px;
-        let len = (dx * dx + dy * dy).sqrt();
-        if len < DEADZONE {
-            return (0.0, 0.0);
-        }
-        // Reescala para que el borde de la zona muerta valga 0 y el borde del stick valga 1.
-        let scale = ((len.min(1.0) - DEADZONE) / (1.0 - DEADZONE)) / len;
-        (dx * scale, dy * scale)
-    }
-
-    /// Mantiene cada control (círculo) completo dentro de la pantalla de w×h.
-    /// El radio se mide en la unidad del lado menor, igual que el dibujo.
-    pub fn fit(&mut self, w: f32, h: f32) {
-        if w <= 0.0 || h <= 0.0 {
-            return;
-        }
-        let min_side = w.min(h);
-        let fit_center = |x: f32, y: f32, size: f32| {
-            let rx = (size * min_side * 0.5 / w).min(0.5);
-            let ry = (size * min_side * 0.5 / h).min(0.5);
-            (x.clamp(rx, 1.0 - rx), y.clamp(ry, 1.0 - ry))
-        };
-        let (sx, sy) = fit_center(self.stick.x, self.stick.y, self.stick.size);
-        self.stick.x = sx;
-        self.stick.y = sy;
-        for b in &mut self.buttons {
-            let (x, y) = fit_center(b.x, b.y, b.size);
-            b.x = x;
-            b.y = y;
-        }
-    }
-
-    /// Serializa el diseño en el formato de texto documentado arriba.
     pub fn to_text(&self) -> String {
         let mut out = format!("{LAYOUT_HEADER}\n");
-        let s = &self.stick;
-        let _ = writeln!(out, "stick {:.3} {:.3} {:.3} {:.3} {}", s.x, s.y, s.size, s.opacity, s.visible as u8);
         let _ = writeln!(out, "look {:.3}", self.look_sensitivity);
+        let _ = writeln!(out, "run {}", self.always_run as u8);
         for b in &self.buttons {
-            let _ = writeln!(
-                out,
-                "button {} {:.3} {:.3} {:.3} {:.3} {}",
-                b.action.name(),
-                b.x,
-                b.y,
-                b.size,
-                b.opacity,
-                b.visible as u8
-            );
+            let _ = writeln!(out, "button {} {:.4} {:.4} {:.4} {:.2} {}", b.action.name(), b.x, b.y, b.size, b.opacity, b.visible as u8);
         }
         out
     }
 
-    /// Lee el formato de texto. Las líneas inválidas devuelven error con su número de línea.
-    /// Las acciones que no aparecen en el archivo conservan su valor por defecto.
-    pub fn from_text(text: &str) -> Result<Layout, String> {
-        let mut layout = Layout::default();
+    /// Reads the file over `base`: what it doesn't name stays as there. A bad line is an error with
+    /// its line number.
+    pub fn from_text(text: &str, base: Layout) -> Result<Layout, String> {
+        let mut layout = base;
         for (n, raw) in text.lines().enumerate() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            let at = |msg: &str| format!("línea {}: {}", n + 1, msg);
+            let at = |msg: &str| format!("line {}: {}", n + 1, msg);
             let parts: Vec<&str> = line.split_whitespace().collect();
             let num = |i: usize| -> Result<f32, String> {
-                parts
-                    .get(i)
-                    .ok_or_else(|| at("faltan valores"))?
-                    .parse::<f32>()
-                    .map_err(|_| at("número no válido"))
+                let v = parts.get(i).ok_or_else(|| at("missing value"))?.parse::<f32>().map_err(|_| at("not a number"))?;
+                if v.is_finite() { Ok(v) } else { Err(at("not a number")) }
             };
             let flag = |i: usize| -> Result<bool, String> {
                 match parts.get(i).copied() {
                     Some("1") => Ok(true),
                     Some("0") => Ok(false),
-                    _ => Err(at("visible debe ser 0 o 1")),
+                    _ => Err(at("expected 0 or 1")),
                 }
             };
             match parts[0] {
-                "stick" => {
-                    layout.stick = Stick {
-                        x: clamp01(num(1)?),
-                        y: clamp01(num(2)?),
-                        size: num(3)?.clamp(0.1, 0.6),
-                        opacity: clamp01(num(4)?),
-                        visible: flag(5)?,
-                    };
-                }
                 "look" => layout.look_sensitivity = num(1)?.clamp(0.1, 5.0),
+                "run" => layout.always_run = flag(1)?,
                 "button" => {
-                    let name = parts.get(1).ok_or_else(|| at("falta la acción"))?;
-                    let action = Action::parse(name).ok_or_else(|| at("acción desconocida"))?;
-                    let button = Button {
+                    let action = parts.get(1).and_then(|p| Action::parse(p)).ok_or_else(|| at("unknown action"))?;
+                    let existing = layout.button_mut(action).ok_or_else(|| at("not a button that moves"))?;
+                    *existing = Button {
                         action,
                         x: clamp01(num(2)?),
                         y: clamp01(num(3)?),
                         size: num(4)?.clamp(0.04, 0.5),
-                        opacity: clamp01(num(5)?),
+                        opacity: num(5)?.clamp(0.2, 1.0),
                         visible: flag(6)?,
                     };
-                    match layout.button_mut(action) {
-                        Some(existing) => *existing = button,
-                        None => layout.buttons.push(button),
-                    }
                 }
-                _ => return Err(at("línea no reconocida")),
+                _ => return Err(at("unknown entry")),
             }
         }
         Ok(layout)
     }
+}
+
+/// How far above a stick started at height `y` the run marker goes, clear of the top row; None if
+/// there is no room for it.
+pub fn run_marker(y: f32, s: &Screen) -> Option<f32> {
+    let room = y - (s.top_row() + TOP_R + RUN_R + 4.0);
+    (room >= RUN_MIN_DIST).then(|| room.min(RUN_DIST))
+}
+
+/// Whether the thumb, (dx, dy) from the stick's centre (+y down), is on the run marker. Once on, it
+/// stays on a little further back and round.
+pub fn on_run_marker(dx: f32, dy: f32, running: bool) -> bool {
+    let (dist, cone) = if running { (RUN_OFF, RUN_CONE_OFF) } else { (RUN_ON, RUN_CONE) };
+    dx.hypot(dy) >= dist && dx.atan2(-dy).to_degrees().abs() <= cone
+}
+
+/// The stick's eight ways: (forward, right), each -1, 0 or 1. Within 22.5 degrees of an axis, that
+/// axis alone.
+pub fn stick_ways(dx: f32, dy: f32) -> (i8, i8) {
+    const K: f32 = 0.3827; // sin(22.5)
+    let d = dx.hypot(dy);
+    if d < STICK_DEADZONE * STICK_RADIUS {
+        return (0, 0);
+    }
+    let way = |v: f32| if v > K * d { 1 } else if v < -K * d { -1 } else { 0 };
+    (way(-dy), way(dx))
 }
 
 /// Relación de aspecto para la proyección de la cámara (ultrawide sin estirar).
@@ -411,40 +531,111 @@ pub fn projection_aspect(screen_w: f32, screen_h: f32) -> f32 {
 mod tests {
     use super::*;
 
+    fn screens() -> Vec<Screen> {
+        let s = |w, h, side, bottom| Screen { w, h, left: side, right: side, top: 0.0, bottom };
+        vec![
+            s(667.0, 375.0, 0.0, 0.0),    // iPhone SE
+            s(812.0, 375.0, 50.0, 21.0),  // 13 mini
+            s(852.0, 393.0, 59.0, 21.0),  // 15
+            s(874.0, 402.0, 62.0, 21.0),  // 16 Pro
+            s(956.0, 440.0, 62.0, 21.0),  // 16 Pro Max
+            s(1180.0, 820.0, 0.0, 20.0),  // iPad
+        ]
+    }
+
     #[test]
-    fn default_round_trips_through_text() {
-        let original = Layout::default();
-        let parsed = Layout::from_text(&original.to_text()).expect("parse");
-        assert_eq!(parsed.buttons.len(), original.buttons.len());
-        assert_eq!(parsed.stick.visible, original.stick.visible);
-        // Compara con el valor por defecto real (no con un número fijo) para que el test no se rompa
-        // cada vez que se retoca el diseño.
-        let want = original.button(Action::Fire).unwrap().x;
-        let fire = parsed.button(Action::Fire).unwrap();
-        assert!((fire.x - want).abs() < 1e-3);
+    fn standard_is_clear_everywhere() {
+        for s in screens() {
+            let l = Layout::standard(&s);
+            let c: Vec<_> = l.buttons.iter().filter(|b| b.visible).map(|b| (b.action, b.x * s.w, b.y * s.h, b.size * s.min_side() * 0.5)).collect();
+            for (i, a) in c.iter().enumerate() {
+                assert!(s.fits(a.1, a.2, a.3), "{:?} off the safe area on {s:?}", a.0);
+                assert!(a.0 == Action::Pause || a.1 - a.3 > s.w * STICK_ZONE || a.2 < 60.0, "{:?} in the stick's zone on {s:?}", a.0);
+                for b in &c[i + 1..] {
+                    assert!((a.1 - b.1).hypot(a.2 - b.2) >= a.3 + b.3 + GAP, "{:?} over {:?} on {s:?}", a.0, b.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn round_trips_through_text() {
+        let mut l = Layout::default();
+        l.always_run = true;
+        l.next_look();
+        l.set_position(Action::Fire, 0.5, 0.25);
+        l.set_visible(Action::Zipper, false);
+        let r = Layout::from_text(&l.to_text(), Layout::default()).expect("parse");
+        assert!(r.always_run && r.look_sensitivity == 1.25);
+        let f = r.button(Action::Fire).unwrap();
+        assert!((f.x - 0.5).abs() < 1e-3 && (f.y - 0.25).abs() < 1e-3);
+        assert!(!r.button(Action::Zipper).unwrap().visible);
     }
 
     #[test]
     fn bad_line_reports_line_number() {
-        let err = Layout::from_text("button fire 0.5 0.5 0.1 0.5 1\nbutton nope 0 0 0.1 1 1").unwrap_err();
-        assert!(err.contains("línea 2"), "{err}");
+        let err = Layout::from_text("button fire 0.5 0.5 0.1 0.5 1\nbutton nope 0 0 0.1 1 1", Layout::default()).unwrap_err();
+        assert!(err.contains("line 2"), "{err}");
+        assert!(Layout::from_text("look NaN", Layout::default()).is_err());
     }
 
     #[test]
-    fn hit_finds_nearest_visible_button() {
+    fn hit_finds_visible_buttons_only() {
         let mut l = Layout::default();
-        let (w, h) = (2000.0, 1000.0);
-        let fire = l.button(Action::Fire).unwrap().clone();
-        assert_eq!(l.hit(fire.x * w, fire.y * h, w, h), Some(Action::Fire));
+        let (w, h) = (852.0, 393.0);
+        let f = l.button(Action::Fire).unwrap().clone();
+        assert_eq!(l.hit(f.x * w, f.y * h, w, h), Some(Action::Fire));
+        assert_eq!(l.hit(f.x * w - FIRE_R - 5.0, f.y * h, w, h), Some(Action::Fire));
         l.set_visible(Action::Fire, false);
-        assert_eq!(l.hit(fire.x * w, fire.y * h, w, h), None);
+        assert_eq!(l.hit(f.x * w, f.y * h, w, h), None);
+        assert_eq!(l.hit_any(f.x * w, f.y * h, w, h), Some(Action::Fire));
     }
 
     #[test]
-    fn stick_deadzone_and_full_deflection() {
-        assert_eq!(Layout::stick_axes((0.0, 0.0), (5.0, 0.0), 100.0), (0.0, 0.0));
-        let (x, y) = Layout::stick_axes((0.0, 0.0), (0.0, 300.0), 100.0);
-        assert!(x.abs() < 1e-6 && (y - 1.0).abs() < 1e-6);
+    fn stick_goes_eight_ways() {
+        assert_eq!(stick_ways(10.0, 0.0), (0, 0));
+        assert_eq!(stick_ways(0.0, -60.0), (1, 0));
+        assert_eq!(stick_ways(10.0, -50.0), (1, 0));
+        assert_eq!(stick_ways(40.0, -40.0), (1, 1));
+        assert_eq!(stick_ways(-40.0, 40.0), (-1, -1));
+        assert_eq!(stick_ways(-60.0, 0.0), (0, -1));
+    }
+
+    #[test]
+    fn running_starts_on_the_marker_and_sticks() {
+        assert!(!on_run_marker(0.0, -65.0, false));
+        assert!(on_run_marker(0.0, -72.0, false));
+        assert!(on_run_marker(0.0, -65.0, true));
+        assert!(!on_run_marker(0.0, -55.0, true));
+        assert!(!on_run_marker(0.0, 100.0, false) && !on_run_marker(80.0, 0.0, false));
+        let s = screens()[2];
+        assert_eq!(run_marker(300.0, &s), Some(RUN_DIST));
+        assert_eq!(run_marker(100.0, &s), None);
+    }
+
+    #[test]
+    fn settle_moves_a_button_off_another() {
+        for s in screens() {
+            let mut l = Layout::standard(&s);
+            let (fx, fy) = { let f = l.button(Action::Fire).unwrap(); (f.x, f.y) };
+            l.set_position(Action::Map, fx, fy);
+            l.settle(Action::Map, &s, &[]);
+            let m = l.button(Action::Map).unwrap();
+            let r = m.size * s.min_side() * 0.5;
+            assert!(((m.x - fx) * s.w).hypot((m.y - fy) * s.h) >= FIRE_R + r);
+            assert!(s.fits(m.x * s.w, m.y * s.h, r));
+        }
+    }
+
+    #[test]
+    fn tray_is_on_the_screen() {
+        for s in screens() {
+            for (i, a) in Action::TRAY.iter().enumerate() {
+                let c = s.tray(i);
+                assert!(c.0 - TOP_R >= s.left && c.0 + TOP_R <= s.w - s.right && c.1 - TOP_R > s.top_row() + TOP_R, "{a:?} on {s:?}");
+                assert_eq!(s.tray_hit(c.0, c.1), Some(*a));
+            }
+        }
     }
 
     #[test]

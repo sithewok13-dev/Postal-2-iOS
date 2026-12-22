@@ -31,6 +31,31 @@ void p2_ios_memory_mb(uint64_t *used_mb, uint64_t *avail_mb) {
     if (avail_mb) *avail_mb = avail;
 }
 
+static _Atomic float g_safe_area[4];
+
+// The window's safe area insets in points: left, right, top, bottom. Called every frame from any
+// thread, so it returns the last ones read and asks the main thread to read them again.
+void p2_ios_safe_area(float *out) {
+    static atomic_uint calls = 0;
+    if (atomic_fetch_add(&calls, 1) % 30 == 0) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+                if (![scene isKindOfClass:UIWindowScene.class]) continue;
+                for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+                    if (!window.isKeyWindow) continue;
+                    UIEdgeInsets in = window.safeAreaInsets;
+                    atomic_store(&g_safe_area[0], (float)in.left);
+                    atomic_store(&g_safe_area[1], (float)in.right);
+                    atomic_store(&g_safe_area[2], (float)in.top);
+                    atomic_store(&g_safe_area[3], (float)in.bottom);
+                    return;
+                }
+            }
+        });
+    }
+    for (int i = 0; i < 4; i++) out[i] = atomic_load(&g_safe_area[i]);
+}
+
 static void p2_append_line(const char *line) {
     if (g_crash_log_path[0] == '\0' || !line) return;
     int fd = open(g_crash_log_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
@@ -225,11 +250,11 @@ static BOOL p2_has_game_data(void) {
     body.font = [UIFont systemFontOfSize:16.0];
     body.textAlignment = NSTextAlignmentCenter;
     body.text =
-        @"Oyun dosyalari bulunamadi.\n\n"
-        @"1. iPhone/iPad 'Dosyalar' (Files) uygulamasini acin.\n"
-        @"2. 'iPhone'umda / Postal 2 / Postal2' klasorune gidin.\n"
-        @"3. Orijinal PC/Steam POSTAL 2 klasorlerini (System, Maps, Textures, Sounds, StaticMeshes, Animations, Music, KarmaData) buraya kopyalayin.\n"
-        @"4. Uygulamayi kapatip yeniden acin.";
+        @"Game files not found.\n\n"
+        @"1. Open the Files app on your iPhone or iPad.\n"
+        @"2. Go to On My iPhone / Postal 2 / Postal2.\n"
+        @"3. Copy your original PC or Steam POSTAL 2 folders (System, Maps, Textures, Sounds, StaticMeshes, Animations, Music, KarmaData) there.\n"
+        @"4. Close this app and open it again.";
 
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[title, body]];
     stack.translatesAutoresizingMaskIntoConstraints = NO;

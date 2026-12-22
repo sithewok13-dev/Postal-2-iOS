@@ -107,7 +107,8 @@ pub(crate) fn perf_system(
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(12.0),
-                top: Val::Px(6.0),
+                // (under the touch controls' top row)
+                top: Val::Px(58.0),
                 ..default()
             },
             GlobalZIndex(1001),

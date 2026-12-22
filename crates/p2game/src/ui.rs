@@ -57,7 +57,6 @@ pub(crate) fn install(app: &mut App, sim: &mut Sim, game_root: &std::path::Path)
         crate::smoke::SmokeDriver::new(intro)
     });
     app.insert_resource(crate::touchctl::TouchCtl::load())
-        .init_resource::<crate::touchctl::TouchOverlay>()
         .add_systems(bevy::prelude::Update, crate::touchctl::overlay_system)
         .init_resource::<crate::perflog::PerfState>()
         .add_systems(bevy::prelude::Update, crate::perflog::perf_system)
