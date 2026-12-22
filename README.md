@@ -16,6 +16,7 @@ This repository contains the port source code. Game data is not included.
 
 - **Move:** the stick appears where your left thumb lands. It walks; push it up onto the arrows above it to run.
 - **Look:** drag anywhere else. A drag that starts on FIRE or a button around it looks too.
+- **The game's icons at the right are buttons:** weapon (tap for the next, hold for the previous), item (tap to use it, hold for the next one) and heart (tap to heal).
 - **SAVE / LOAD:** tap for the game's own save or load page. Hold for a moment (a ring fills) to quick save or quick load. Slide off to cancel.
 - **MENU:** tap for the game menu. Hold for the tray: CHEAT, EDIT (move, resize or hide buttons), FPS (show the frame rate), LOOK (look speed) and RUN (always run).
 

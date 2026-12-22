@@ -4,6 +4,8 @@
 //! - The move stick appears where the left thumb lands. It walks (holding the game's walk key), and
 //!   runs once pushed onto the marker above it, or always with RUN on.
 //! - A drag anywhere else looks, also one that starts on FIRE or the buttons round it.
+//! - The game's own icons are buttons: weapon (tap: next, hold: previous), item (tap: use, hold: next
+//!   one) and heart (tap: heal). They act on lifting; a drag from one looks instead.
 //! - SAVE and LOAD: a tap opens the game's own page, a hold (a ring filling round them) quick saves
 //!   or loads; sliding off cancels.
 //! - MENU: a tap opens the game's menu, a hold its tray (CHEAT, EDIT, FPS, LOOK speed, RUN).
@@ -30,6 +32,8 @@ const RIGHT: [&str; 2] = ["StrafeRight", "Axis aStrafe +"];
 const LOOK_Y: f32 = 0.82;
 /// A press that stays this close (px) and this short (s) is a tap.
 const TAP_SLOP_PX: f32 = 24.0;
+/// A finger that moves this far (points) from one of the game's icons is looking, not tapping it.
+const ICON_SLOP: f32 = 14.0;
 const TAP_MAX_SECS: f32 = 0.5;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -202,7 +206,7 @@ impl TouchCtl {
     }
 
     /// A finger lifted: a tap acts.
-    fn lift(&mut self, f: Finger, scale: f32, out: &mut TouchFrame) {
+    fn lift(&mut self, f: Finger, scale: f32, resolve: &mut dyn FnMut(&str) -> Option<Key>, out: &mut TouchFrame) {
         let tap = (f.last - f.start).length() <= TAP_SLOP_PX && f.age <= TAP_MAX_SECS;
         match f.zone {
             Zone::Stick => self.stick = None,
@@ -210,6 +214,9 @@ impl TouchCtl {
             Zone::Button(a @ (Action::QuickSave | Action::QuickLoad)) if !f.done => {
                 self.taps.push(Key::ESCAPE);
                 self.page = Some((a, 0));
+            }
+            Zone::Button(a) if Action::ICONS.contains(&a) && !f.done => {
+                self.press(a, resolve, out);
             }
             Zone::MenuBack if tap => self.taps.push(Key::ESCAPE),
             Zone::Menu if tap => {
@@ -389,7 +396,7 @@ pub(crate) fn frame(
     let lifted: Vec<u64> = touches.iter_just_released().map(|t| t.id()).collect();
     for id in lifted {
         if let Some(f) = ctl.fingers.remove(&id) {
-            ctl.lift(f, scale, &mut out);
+            ctl.lift(f, scale, resolve, &mut out);
         }
     }
 
@@ -448,7 +455,7 @@ pub(crate) fn frame(
             }
             Zone::Button(a) => {
                 ctl.tray = false;
-                if a.hold_secs().is_none() {
+                if a.hold_secs().is_none() && !Action::ICONS.contains(&a) {
                     f.keys.extend(ctl.press(a, resolve, &mut out));
                 }
             }
@@ -466,6 +473,9 @@ pub(crate) fn frame(
         f.age += dt;
         let d = p - f.last;
         f.last = p;
+        if matches!(f.zone, Zone::Button(a) if Action::ICONS.contains(&a)) && p.distance(f.start) > ICON_SLOP {
+            f.zone = Zone::Look;
+        }
         let mut look = f.zone == Zone::Look;
         match f.zone {
             Zone::Menu => out.mouse = Some((p.x * scale, p.y * scale)),
@@ -515,7 +525,7 @@ pub(crate) fn frame(
             Action::Pause => ctl.tray = true,
             Action::QuickLoad if saving => {}
             _ => {
-                ctl.press(a, resolve, &mut out);
+                ctl.press(a.held(), resolve, &mut out);
             }
         }
     }
@@ -526,7 +536,7 @@ pub(crate) fn frame(
     for id in gone {
         let Some(f) = ctl.fingers.remove(&id) else { continue };
         if touches.just_released(id) {
-            ctl.lift(f, scale, &mut out);
+            ctl.lift(f, scale, resolve, &mut out);
         } else if f.zone == Zone::Stick {
             ctl.stick = None;
         }
@@ -728,6 +738,10 @@ fn look_of(ctl: &TouchCtl, part: OverlayPart) -> Option<Look> {
             let mut l = round(Vec2::new(b.x * s.w, b.y * s.h), b.size * s.min_side() * 0.5, alpha);
             if ctl.edit {
                 l.edge = if ctl.selected == Some(a) { GOLD } else { BLUE.with_alpha(alpha) };
+            } else if s.on_icon(b) {
+                // Only a ring: the game's icon shows through.
+                l.fill = Color::WHITE.with_alpha(if ctl.pressed(a) { 0.2 } else { 0.0 });
+                l.text = 0.0;
             }
             l.hold = ctl.hold_fill(a);
             Some(l)
@@ -843,6 +857,8 @@ mod tests {
             "Walking" => 'q',
             "Fire" => 'f',
             "Jump" => 'j',
+            "NextWeapon" => 'n',
+            "PrevWeapon" => 'p',
             _ => return None,
         };
         Key::letter(l)
@@ -1024,6 +1040,35 @@ mod tests {
         r.step(&[(1, Ended, p)]);
         r.wait(3);
         assert_eq!(r.keys(), "");
+    }
+
+    #[test]
+    fn the_games_icons_tap_hold_and_look() {
+        let mut r = Rig::new();
+        let (w, i, heart) = (r.at(Action::NextWeapon), r.at(Action::UseItem), r.at(Action::QuickHealth));
+        r.step(&[(1, Started, w)]);
+        assert!(r.presses.is_empty(), "acts on lifting");
+        r.step(&[(1, Ended, w)]);
+        r.step(&[(1, Started, w)]);
+        r.wait(40);
+        r.step(&[(1, Ended, w)]);
+        r.wait(2);
+        assert_eq!((r.presses.concat(), r.keys()), ("NP".into(), String::new()));
+        r.step(&[(1, Started, i), (1, Ended, i)]);
+        r.step(&[(1, Started, i)]);
+        r.wait(40);
+        r.step(&[(1, Ended, i)]);
+        r.step(&[(1, Started, heart)]);
+        r.step(&[(1, Ended, heart)]);
+        let did = ["InventoryActivate", "InventoryNext", "QuickHealth"];
+        assert_eq!(r.execs, did);
+        r.step(&[(1, Started, heart)]);
+        r.step(&[(1, Moved, heart - Vec2::X * 30.0)]);
+        r.step(&[(1, Moved, heart)]);
+        r.wait(40);
+        r.step(&[(1, Ended, heart)]);
+        assert_eq!(r.execs, did, "a drag uses nothing");
+        assert_eq!(r.look, Vec2::ZERO, "there and back");
     }
 
     #[test]

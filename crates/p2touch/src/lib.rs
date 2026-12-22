@@ -111,6 +111,18 @@ impl Action {
     /// MENU's tray, left to right (the last one is under MENU).
     pub const TRAY: [Action; 5] = [Action::Cheats, Action::Edit, Action::Fps, Action::Look, Action::Run];
 
+    /// The buttons that are the game's own icons (weapon, item, health), top to bottom.
+    pub const ICONS: [Action; 3] = [Action::NextWeapon, Action::UseItem, Action::QuickHealth];
+
+    /// What holding it does, where that is another action.
+    pub fn held(self) -> Action {
+        match self {
+            Action::NextWeapon => Action::PrevWeapon,
+            Action::UseItem => Action::InvNext,
+            a => a,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Action::Fire => "fire",
@@ -151,13 +163,13 @@ impl Action {
             Action::Pause => "MENU",
             Action::Holster => "HOLSTER",
             Action::Kick => "KICK",
-            Action::NextWeapon => "NEXT\nWPN",
+            Action::NextWeapon => "WEAPON",
             Action::PrevWeapon => "PREV\nWPN",
             Action::Map => "MAP",
             Action::QuickSave => "SAVE",
             Action::QuickLoad => "LOAD",
             Action::InvNext => "NEXT\nITEM",
-            Action::UseItem => "USE\nITEM",
+            Action::UseItem => "ITEM",
             Action::Zipper => "ZIPPER",
             Action::QuickHealth => "HEAL",
             Action::Run => "RUN",
@@ -203,11 +215,11 @@ impl Action {
         matches!(self, Action::Fire | Action::AltFire | Action::Crouch | Action::Jump | Action::Kick | Action::Reload | Action::Zipper)
     }
 
-    /// Seconds to hold it for its second use: SAVE and LOAD's quick save and load (a tap opens the
+    /// Seconds to hold it for its second use: the weapon and item icons (`held`), SAVE and LOAD's quick save and load (a tap opens the
     /// game's own page), and MENU's tray.
     pub fn hold_secs(self) -> Option<f32> {
         match self {
-            Action::QuickSave | Action::QuickLoad => Some(0.3),
+            Action::QuickSave | Action::QuickLoad | Action::NextWeapon | Action::UseItem => Some(0.3),
             Action::Pause => Some(0.45),
             _ => None,
         }
@@ -216,7 +228,14 @@ impl Action {
     /// What to call the control for a game command in the game's own hints ("press ... to ...").
     pub fn label_for(command: &str) -> Option<String> {
         let a = Action::ALL.iter().find(|a| a.commands().iter().any(|c| c.eq_ignore_ascii_case(command.trim())))?;
-        Some(a.label().replace('\n', " "))
+        Some(match a {
+            Action::NextWeapon => "WEAPON ICON".into(),
+            Action::PrevWeapon => "WEAPON ICON (HOLD)".into(),
+            Action::UseItem => "ITEM ICON".into(),
+            Action::InvNext => "ITEM ICON (HOLD)".into(),
+            Action::QuickHealth => "HEART".into(),
+            _ => a.label().replace('\n', " "),
+        })
     }
 
     pub fn parse(s: &str) -> Option<Action> {
@@ -249,6 +268,19 @@ impl Screen {
     /// 0.783 of the width on a 956 x 440 screen, which is also where a 4:3 picture would end.
     pub fn icons_left(&self) -> f32 {
         (self.w * 0.783).min(self.w * 0.5 + self.h * 2.0 / 3.0 - 27.0)
+    }
+
+    /// Centre and radius of the ring round one of the icons the game draws (`Action::ICONS`), as
+    /// measured on a 956 x 440 screen; they grow with the height.
+    pub fn icon(&self, a: Action) -> Option<(f32, f32, f32)> {
+        let i = Action::ICONS.iter().position(|i| *i == a)?;
+        let k = self.h / 440.0;
+        Some((self.icons_left() + 30.0 * k, [55.0, 117.0, 188.0][i] * k, 28.0 * k))
+    }
+
+    /// Whether the button is still round its icon, which then says what it is.
+    pub fn on_icon(&self, b: &Button) -> bool {
+        self.icon(b.action).is_some_and(|(x, y, r)| (b.x * self.w - x).hypot(b.y * self.h - y) < r * 0.5)
     }
 
     /// Bottom of the top row's buttons: the game's text at the top goes under it.
@@ -323,9 +355,9 @@ impl Default for Layout {
 }
 
 /// First line of the file. Files of another version are ignored (their layout was a different one),
-/// but for v5's settings, which are the same.
-pub const LAYOUT_HEADER: &str = "# Postal 2 touch layout v6";
-const LAYOUT_HEADER_V5: &str = "# Postal 2 touch layout v5";
+/// but for the settings of v5 and v6, which are the same.
+pub const LAYOUT_HEADER: &str = "# Postal 2 touch layout v7";
+const OLD_HEADERS: [&str; 2] = ["# Postal 2 touch layout v5", "# Postal 2 touch layout v6"];
 
 impl Layout {
     /// The normal layout on this screen.
@@ -361,19 +393,17 @@ impl Layout {
         // SAVE and LOAD left of the game's icon column, MENU right of it.
         let icons = s.icons_left() - GAP - TOP_R;
         let top = [
-            (Action::NextWeapon, from_left(0.0), true),
-            (Action::PrevWeapon, from_left(1.0), true),
-            (Action::UseItem, from_left(2.0), true),
-            (Action::InvNext, from_left(3.0), true),
-            (Action::Map, from_left(4.0), true),
-            (Action::QuickHealth, (mid, row), true),
-            (Action::Holster, (mid + TOP_STEP, row), true),
+            (Action::Map, from_left(0.0), true),
+            (Action::Holster, from_left(1.0), true),
             (Action::QuickSave, (icons - TOP_STEP, row), true),
             (Action::QuickLoad, (icons, row), true),
             (Action::Pause, (right - TOP_R, row), true),
             // Not needed in Postal 2 as shipped; the editor can show them.
             (Action::Reload, (mid - 25.0, bottom - TOP_R), false),
             (Action::Use, (mid + 25.0, bottom - TOP_R), false),
+            // The icons do these when held.
+            (Action::PrevWeapon, (mid - 75.0, bottom - TOP_R), false),
+            (Action::InvNext, (mid + 75.0, bottom - TOP_R), false),
         ];
         let button = |action, c: (f32, f32), r: f32, visible| Button {
             action,
@@ -384,6 +414,12 @@ impl Layout {
             visible,
         };
         let mut buttons: Vec<Button> = cluster.iter().map(|&(a, c, r)| button(a, c, r, true)).collect();
+        // The icons can't move, so on a small screen their rings shrink to stay off the cluster.
+        buttons.extend(Action::ICONS.iter().filter_map(|&a| {
+            let (x, y, r) = s.icon(a)?;
+            let room = cluster.iter().map(|(_, c, cr)| (c.0 - x).hypot(c.1 - y) - cr - GAP - 0.1).fold(r, f32::min);
+            Some(button(a, (x, y), room, true))
+        }));
         buttons.extend(top.iter().map(|&(a, c, v)| button(a, c, TOP_R, v)));
         Layout { look_sensitivity: 1.0, always_run: false, fps: false, buttons }
     }
@@ -481,7 +517,7 @@ impl Layout {
         if text.starts_with(LAYOUT_HEADER) {
             return Some(text.to_string());
         }
-        text.starts_with(LAYOUT_HEADER_V5).then(|| text.lines().filter(|l| !l.trim_start().starts_with("button")).collect::<Vec<_>>().join("\n"))
+        OLD_HEADERS.iter().any(|h| text.starts_with(h)).then(|| text.lines().filter(|l| !l.trim_start().starts_with("button")).collect::<Vec<_>>().join("\n"))
     }
 
     /// Reads the file over `base`: what it doesn't name stays as there. A bad line is an error with
@@ -701,11 +737,26 @@ mod tests {
         // Measured on a 956 x 440 iPhone: x 748 to 801, down to 229.
         let s = screens()[4];
         assert!((s.icons_left() - 748.0).abs() < 6.0);
-        for b in Layout::standard(&s).buttons.iter().filter(|b| b.visible) {
+        for b in Layout::standard(&s).buttons.iter().filter(|b| b.visible && !s.on_icon(b)) {
             let (x, y, r) = (b.x * s.w, b.y * s.h, b.size * s.min_side() * 0.5);
             let d = (x - x.clamp(748.0, 801.0)).hypot(y - y.clamp(33.0, 229.0));
             assert!(d >= r, "{:?} covers them", b.action);
         }
+    }
+
+    #[test]
+    fn the_icons_are_buttons() {
+        for s in screens() {
+            let l = Layout::standard(&s);
+            for a in Action::ICONS {
+                let (x, y, _) = s.icon(a).unwrap();
+                assert_eq!(l.hit(x, y, s.w, s.h), Some(a));
+                let b = l.button(a).unwrap();
+                assert!(s.on_icon(b) && b.size * s.min_side() >= 40.0, "{a:?} on {s:?}");
+            }
+            assert!(!s.on_icon(l.button(Action::Map).unwrap()));
+        }
+        assert_eq!(Action::label_for("PrevWeapon").as_deref(), Some("WEAPON ICON (HOLD)"));
     }
 
     #[test]
@@ -725,10 +776,11 @@ mod tests {
     }
 
     #[test]
-    fn v5_files_keep_their_settings_only() {
+    fn older_files_keep_their_settings_only() {
         let t = Layout::current_text("# Postal 2 touch layout v5\nlook 1.5\nrun 1\nbutton fire 0.1 0.1 0.1 1 1").unwrap();
         let l = Layout::from_text(&t, Layout::default()).unwrap();
         assert!(l.always_run && l.look_sensitivity == 1.5 && l.buttons == Layout::default().buttons);
+        assert!(Layout::current_text("# Postal 2 touch layout v6\nfps 1").is_some_and(|t| t.contains("fps 1")));
         assert!(Layout::current_text("# Postal 2 touch layout v4").is_none());
         assert_eq!(Action::label_for("toggletohands").as_deref(), Some("HOLSTER"));
     }

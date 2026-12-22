@@ -25,7 +25,7 @@ jobs:
 
       - name: Install XcodeGen
         run: |
-          curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip -o /tmp/xcodegen.zip
+          curl -fsSL --retry 5 --retry-all-errors https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip -o /tmp/xcodegen.zip
           unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
           sudo /tmp/xcodegen/xcodegen/install.sh
           xcodegen --version
