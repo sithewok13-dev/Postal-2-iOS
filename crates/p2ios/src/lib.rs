@@ -52,6 +52,18 @@ mod wheel;
 mod cheats;
 #[path = "../../p2game/src/cheatmenu.rs"]
 mod cheatmenu;
+#[path = "../../p2game/src/gyro.rs"]
+mod gyro;
+#[path = "../../p2game/src/pad.rs"]
+mod pad;
+#[path = "../../p2game/src/camera.rs"]
+mod camera;
+#[path = "../../p2game/src/resume.rs"]
+mod resume;
+#[path = "../../p2game/src/levels.rs"]
+mod levels;
+#[path = "../../p2game/src/keyboard.rs"]
+mod keyboard;
 #[path = "../../p2game/src/perflog.rs"]
 mod perflog;
 #[path = "../../p2game/src/settings.rs"]

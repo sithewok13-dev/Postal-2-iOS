@@ -11,6 +11,9 @@
 //! run    <always run 0|1>
 //! fps    <frame rate shown 0|1>
 //! cheat  <CHEAT shown 0|1>
+//! maxfps <most frames a second, 60 or 120>
+//! gyro   <off|touch|always> <how far the view turns for a turn of the phone>
+//! swap   <stick right, FIRE left 0|1>
 //! fade   <strength of all the controls, 0.2 to 1>
 //! button <action> <x> <y> <size> <opacity> <visible 0|1>
 //! ```
@@ -55,6 +58,8 @@ const OUTER_BUTTON_R: f32 = 28.0;
 const ISLAND_BAND: f32 = 70.0;
 /// Least gap between two buttons after a drop in the editor.
 const GAP: f32 = 4.0;
+/// GYRO's steps (a hold goes to the next one): at 1 the view turns as far as the phone.
+const GYRO_STEPS: [f32; 4] = [1.0, 1.5, 2.0, 3.0];
 /// LOOK's steps (a tap goes to the next one).
 const LOOK_STEPS: [f32; 8] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0];
 
@@ -88,10 +93,15 @@ pub enum Action {
     Cheats,
     /// CHEAT itself.
     Cheat,
+    Gyro,
+    /// The keyboard.
+    Keys,
+    Swap,
+    Camera,
 }
 
 impl Action {
-    pub const ALL: [Action; 25] = [
+    pub const ALL: [Action; 29] = [
         Action::Fire,
         Action::AltFire,
         Action::Reload,
@@ -117,10 +127,17 @@ impl Action {
         Action::Fade,
         Action::Cheats,
         Action::Cheat,
+        Action::Gyro,
+        Action::Keys,
+        Action::Swap,
+        Action::Camera,
     ];
 
     /// MENU's tray, left to right (the last one is under MENU).
-    pub const TRAY: [Action; 6] = [Action::Cheats, Action::Edit, Action::Fade, Action::Fps, Action::Look, Action::Run];
+    pub const TRAY: [Action; 9] = [Action::Cheats, Action::Edit, Action::Fade, Action::Fps, Action::Gyro, Action::Keys, Action::Look, Action::Run, Action::Swap];
+
+    /// FIRE and what is around it: the hand SWAP moves to the other side.
+    pub const CLUSTER: [Action; 7] = [Action::Fire, Action::AltFire, Action::Jump, Action::Crouch, Action::Kick, Action::Zipper, Action::Holster];
 
     /// The buttons that are the game's own icons (weapon, item, health), top to bottom.
     pub const ICONS: [Action; 3] = [Action::NextWeapon, Action::UseItem, Action::QuickHealth];
@@ -160,6 +177,10 @@ impl Action {
             Action::Fade => "fade",
             Action::Cheats => "cheats",
             Action::Cheat => "cheat",
+            Action::Gyro => "gyro",
+            Action::Keys => "keys",
+            Action::Swap => "swap",
+            Action::Camera => "camera",
         }
     }
 
@@ -190,6 +211,10 @@ impl Action {
             Action::Edit => "EDIT",
             Action::Fade => "FADE",
             Action::Cheats | Action::Cheat => "CHEAT",
+            Action::Gyro => "GYRO",
+            Action::Keys => "KEYS",
+            Action::Swap => "SWAP",
+            Action::Camera => "CAMERA",
         }
     }
 
@@ -203,7 +228,7 @@ impl Action {
             Action::Jump => &["Jump"],
             Action::Crouch => &["Duck"],
             Action::Use => &["Use"],
-            Action::Pause | Action::Cheats | Action::Cheat | Action::Edit | Action::Fade | Action::Fps | Action::Run | Action::Look => &[],
+            Action::Pause | Action::Cheats | Action::Cheat | Action::Edit | Action::Fade | Action::Fps | Action::Run | Action::Look | Action::Gyro | Action::Keys | Action::Swap | Action::Camera => &[],
             Action::Holster => &["ToggleToHands", "SwitchToHands"],
             Action::Kick => &["DoKick", "Kick"],
             Action::NextWeapon => &["NextWeapon"],
@@ -233,13 +258,14 @@ impl Action {
         Action::ICONS.contains(&self) || self == Action::Map
     }
 
-    /// Seconds to hold it for its second use: the weapon and item icons (`held`), SAVE and LOAD's quick save and load (a tap opens the
-    /// game's own page), MENU's tray, LOOK's normal speed and the main cheat.
+    /// Seconds to hold it for its second use: the weapon and item icons (`held`), SAVE and
+    /// LOAD's quick save and load (a tap opens the game's own page), MENU's tray, LOOK's normal speed,
+    /// 60 or 120 FPS, GYRO's speed, the main cheat and CAMERA's selfie.
     pub fn hold_secs(self) -> Option<f32> {
         match self {
             Action::QuickSave | Action::QuickLoad | Action::NextWeapon | Action::UseItem => Some(0.3),
-            Action::Pause | Action::Look => Some(0.45),
-            Action::Cheat => Some(0.5),
+            Action::Pause | Action::Look | Action::Fps | Action::Gyro => Some(0.45),
+            Action::Cheat | Action::Camera => Some(0.5),
             _ => None,
         }
     }
@@ -396,11 +422,35 @@ pub struct Layout {
     pub cheat: bool,
     /// How strong all the controls are drawn.
     pub fade: f32,
+    /// Most frames a second: 60 or 120.
+    pub max_fps: u32,
+    pub gyro: Gyro,
+    /// How far the view turns for a turn of the phone.
+    pub gyro_speed: f32,
+    /// The stick is on the right, FIRE and what is around it on the left.
+    pub swap: bool,
     pub buttons: Vec<Button>,
 }
 
 fn clamp01(v: f32) -> f32 {
     v.clamp(0.0, 1.0)
+}
+
+/// When turning the phone aims.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gyro {
+    Off,
+    /// While a finger is on the stick, looks round or holds a button that looks.
+    Touch,
+    Always,
+}
+
+impl Gyro {
+    const ALL: [(Gyro, &'static str); 3] = [(Gyro::Off, "off"), (Gyro::Touch, "touch"), (Gyro::Always, "always")];
+
+    pub fn name(self) -> &'static str {
+        Gyro::ALL.iter().find(|g| g.0 == self).map_or("off", |g| g.1)
+    }
 }
 
 impl Default for Layout {
@@ -445,13 +495,13 @@ impl Layout {
         }
         let row = s.top_row();
         let mid = s.w * 0.5;
-        // From the right: MENU, LOAD, SAVE, then the game's icons (heart, item, weapon). MAP is on
-        // the left, CHEAT in the middle.
+        // From the right: MENU, LOAD, SAVE, then the game's icons (heart, item, weapon). MAP and
+        // CAMERA are on the left, CHEAT in the middle.
         let from_right = |i: f32| (right - TOP_R - i * TOP_STEP, row);
         let icon = |i: usize| (from_right(2.0).0 - ICON_STEP * (3 - i) as f32, s.top + MARGIN + ICON_R);
         let top = [
             (Action::Map, (left + TOP_R, row), true),
-            
+            (Action::Camera, (left + TOP_R + TOP_STEP, row), true),
             (Action::QuickSave, from_right(2.0), true),
             (Action::QuickLoad, from_right(1.0), true),
             (Action::Pause, from_right(0.0), true),
@@ -474,7 +524,47 @@ impl Layout {
         buttons.extend(Action::ICONS.iter().enumerate().map(|(i, &a)| button(a, icon(i), ICON_R, true)));
         buttons.push(button(Action::Cheat, (mid.min(icon(0).0 - ICON_STEP), icon(0).1), ICON_R, true));
         buttons.extend(top.iter().map(|&(a, c, v)| button(a, c, TOP_R, v)));
-        Layout { look_sensitivity: 1.0, always_run: false, fps: false, cheat: true, fade: 1.0, buttons }
+        Layout { look_sensitivity: 1.0, always_run: false, fps: false, cheat: true, fade: 1.0, max_fps: 60, gyro: Gyro::Off, gyro_speed: 1.5, swap: false, buttons }
+    }
+
+    /// The normal layout on this screen for these settings: mirrored with SWAP on.
+    pub fn normal(&self, s: &Screen) -> Layout {
+        let mut l = Layout::standard(s);
+        if self.swap {
+            l.mirror();
+        }
+        l
+    }
+
+    /// Turns SWAP round: FIRE and what is around it go to the other side, as they were placed.
+    pub fn next_swap(&mut self) {
+        self.swap = !self.swap;
+        self.mirror();
+    }
+
+    fn mirror(&mut self) {
+        for b in self.buttons.iter_mut().filter(|b| Action::CLUSTER.contains(&b.action)) {
+            b.x = 1.0 - b.x;
+        }
+    }
+
+    /// Whether a finger that lands there is for the stick.
+    pub fn in_stick_zone(&self, x: f32, s: &Screen) -> bool {
+        if self.swap { x > s.w * (1.0 - STICK_ZONE) } else { x < s.w * STICK_ZONE }
+    }
+
+    /// The next GYRO mode, round to off.
+    pub fn next_gyro(&mut self) {
+        self.gyro = match self.gyro {
+            Gyro::Off => Gyro::Touch,
+            Gyro::Touch => Gyro::Always,
+            Gyro::Always => Gyro::Off,
+        };
+    }
+
+    pub fn next_gyro_speed(&mut self) {
+        let now = self.gyro_speed;
+        self.gyro_speed = GYRO_STEPS.iter().copied().find(|s| *s > now + 0.01).unwrap_or(GYRO_STEPS[0]);
     }
 
     pub fn button(&self, action: Action) -> Option<&Button> {
@@ -519,7 +609,7 @@ impl Layout {
     /// Makes a button (None: every visible one) a step of 10 % of its normal size larger or smaller,
     /// from 70 to 160 %. Returns the size it has now, in percent.
     pub fn resize(&mut self, action: Option<Action>, up: bool, s: &Screen) -> i32 {
-        let normal = Layout::standard(s);
+        let normal = self.normal(s);
         let of = |b: &Button| normal.button(b.action).map_or(1.0, |n| b.size / n.size);
         let from = match action {
             Some(a) => self.button(a).map(of),
@@ -592,6 +682,9 @@ impl Layout {
         let _ = writeln!(out, "fps {}", self.fps as u8);
         let _ = writeln!(out, "cheat {}", self.cheat as u8);
         let _ = writeln!(out, "fade {:.2}", self.fade);
+        let _ = writeln!(out, "maxfps {}", self.max_fps);
+        let _ = writeln!(out, "gyro {} {:.2}", self.gyro.name(), self.gyro_speed);
+        let _ = writeln!(out, "swap {}", self.swap as u8);
         for b in self.buttons.iter().filter(|_| buttons) {
             let _ = writeln!(out, "button {} {:.4} {:.4} {:.4} {:.2} {}", b.action.name(), b.x, b.y, b.size, b.opacity, b.visible as u8);
         }
@@ -641,6 +734,15 @@ impl Layout {
             "fps" => self.fps = flag(1)?,
             "cheat" => self.cheat = flag(1)?,
             "fade" => self.fade = num(1)?.clamp(0.2, 1.0),
+            "maxfps" => self.max_fps = if num(1)? > 60.0 { 120 } else { 60 },
+            "gyro" => {
+                let name = parts.get(1).copied().ok_or("missing value")?;
+                self.gyro = Gyro::ALL.iter().find(|g| g.1 == name).ok_or("expected off, touch or always")?.0;
+                self.gyro_speed = num(2)?.clamp(0.2, 6.0);
+            }
+            // (its line is above the buttons', which are as they were placed)
+            "swap" if flag(1)? != self.swap => self.next_swap(),
+            "swap" => {}
             "button" => {
                 let action = parts.get(1).and_then(|p| Action::parse(p)).ok_or("unknown action")?;
                 let new = Button { action, x: clamp01(num(2)?), y: clamp01(num(3)?), size: num(4)?.clamp(0.04, 0.5), opacity: num(5)?.clamp(0.2, 1.0), visible: flag(6)? };
@@ -673,14 +775,18 @@ impl CheatMenu {
     pub fn new(rows: usize, button: Option<&Button>, s: &Screen) -> CheatMenu {
         let (l, r) = (s.left + MARGIN, s.w - s.right - MARGIN);
         let w = 460.0f32.min(r - l);
-        let h = CheatMenu::TITLE + rows.div_ceil(2) as f32 * CheatMenu::ROW + CheatMenu::PAD;
+        // (one more: the full-width one)
+        let h = CheatMenu::TITLE + (rows.div_ceil(2) + 1) as f32 * CheatMenu::ROW + CheatMenu::PAD;
         let (bx, bottom) = button.map_or((s.w * 0.5, s.row_bottom()), |b| (b.x * s.w, b.y * s.h + b.size * s.min_side() * 0.5));
         let lowest = (s.h - s.bottom - MARGIN - h).max(s.top + MARGIN);
         CheatMenu { x: (bx - w * 0.5).clamp(l, r - w), y: (bottom + 8.0).min(lowest), w, h, rows }
     }
 
-    /// Row `i`'s box: left, top, width, height.
+    /// Row `i`'s box: left, top, width, height. The one after the last goes right across, under them.
     pub fn row(&self, i: usize) -> (f32, f32, f32, f32) {
+        if i >= self.rows {
+            return (self.x + CheatMenu::PAD, self.y + CheatMenu::TITLE + self.rows.div_ceil(2) as f32 * CheatMenu::ROW, self.w - 2.0 * CheatMenu::PAD, CheatMenu::ROW - 6.0);
+        }
         let w = (self.w - 3.0 * CheatMenu::PAD) * 0.5;
         (self.x + CheatMenu::PAD + (i % 2) as f32 * (w + CheatMenu::PAD), self.y + CheatMenu::TITLE + (i / 2) as f32 * CheatMenu::ROW, w, CheatMenu::ROW - 6.0)
     }
@@ -690,7 +796,7 @@ impl CheatMenu {
     }
 
     pub fn row_at(&self, x: f32, y: f32) -> Option<usize> {
-        (0..self.rows).find(|&i| {
+        (0..=self.rows).find(|&i| {
             let r = self.row(i);
             (r.0 - 4.0..=r.0 + r.2 + 4.0).contains(&x) && (r.1 - 3.0..r.1 + r.3 + 3.0).contains(&y)
         })
@@ -907,10 +1013,13 @@ mod tests {
         l.always_run = true;
         l.next_look();
         l.next_fade();
+        l.next_gyro();
+        l.next_gyro_speed();
+        l.max_fps = 120;
         l.set_position(Action::Fire, 0.5, 0.25);
         l.set_visible(Action::Zipper, false);
         let r = Layout::from_text(&l.to_text(true), Layout::default()).0;
-        assert_eq!(r.fade, 0.8);
+        assert_eq!((r.fade, r.gyro, r.gyro_speed, r.max_fps), (0.8, Gyro::Touch, 2.0, 120));
         assert_eq!(Layout::from_text(&l.to_text(false), Layout::default()).0.buttons, Layout::default().buttons);
         assert!(r.always_run && r.look_sensitivity == 1.25);
         let f = r.button(Action::Fire).unwrap();
@@ -942,6 +1051,28 @@ mod tests {
     }
 
     #[test]
+    fn swap_mirrors_the_fire_hand() {
+        for s in screens() {
+            let mut l = Layout::standard(&s);
+            l.next_swap();
+            assert_eq!(l.buttons, l.normal(&s).buttons);
+            for (i, a) in l.buttons.iter().enumerate().filter(|b| b.1.visible) {
+                let r = |b: &Button| b.size * s.min_side() * 0.5;
+                if Action::CLUSTER.contains(&a.action) {
+                    assert!(s.fits(a.x * s.w, a.y * s.h, r(a)) && !l.in_stick_zone(a.x * s.w + r(a), &s), "{:?} on {s:?}", a.action);
+                }
+                for b in l.buttons[i + 1..].iter().filter(|b| b.visible) {
+                    assert!(((a.x - b.x) * s.w).hypot((a.y - b.y) * s.h) >= r(a) + r(b), "{:?} {:?} on {s:?}", a.action, b.action);
+                }
+            }
+            for placed in [false, true] {
+                let back = Layout::from_text(&l.to_text(placed), Layout::standard(&s)).0;
+                assert!(back.swap && back.buttons.iter().zip(&l.buttons).all(|(a, b)| (a.x - b.x).abs() < 0.001));
+            }
+        }
+    }
+
+    #[test]
     fn text_through_the_icons_is_not_theirs() {
         let s = screens()[3];
         let (x, y, _) = s.game_icon(0);
@@ -961,7 +1092,8 @@ mod tests {
             let l = Layout::standard(&s);
             let m = CheatMenu::new(6, l.button(Action::Cheat), &s);
             assert!(m.x >= s.left && m.x + m.w <= s.w - s.right && m.y > s.top_row() + TOP_R && m.y + m.h <= s.h - s.bottom, "{m:?} on {s:?}");
-            for i in 0..6 {
+            assert!(m.row(6).2 > 2.0 * m.row(0).2);
+            for i in 0..=6 {
                 let r = m.row(i);
                 assert_eq!(m.row_at(r.0 + r.2 * 0.5, r.1 + r.3 * 0.5), Some(i));
                 assert!(m.covers(r.0, r.1) && m.covers(r.0 + r.2, r.1 + r.3));

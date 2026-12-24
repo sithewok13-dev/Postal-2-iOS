@@ -237,9 +237,9 @@ pub(crate) fn wheel_system(
         }
         // The middle: what lifting takes, or what to do; "cancel" in the gap.
         let (title, hint, colour) = match hot {
-            Aim::Slice(i) => (wheel.weapons[i].name.clone(), if wheel.weapons[i].usable { "lift to take" } else { "no ammo" }, if wheel.weapons[i].usable { HOT } else { GREY }),
-            Aim::Cancel => ("CANCEL".into(), "lift to cancel", GREY),
-            Aim::None => (current.map(|i| wheel.weapons[i].name.clone()).unwrap_or("WEAPONS".into()), if wheel.tap_mode { "tap a weapon" } else { "slide to a weapon" }, Color::WHITE),
+            Aim::Slice(i) => (wheel.weapons[i].name.clone(), if wheel.weapons[i].usable { if wheel.pad { crate::pad::wheel_hint(!wheel.tap_mode, true) } else { "lift to take" } } else { "no ammo" }, if wheel.weapons[i].usable { HOT } else { GREY }),
+            Aim::Cancel => ("CANCEL".into(), if wheel.pad { crate::pad::wheel_hint(!wheel.tap_mode, false) } else { "lift to cancel" }, GREY),
+            Aim::None => (current.map(|i| wheel.weapons[i].name.clone()).unwrap_or("WEAPONS".into()), if wheel.pad { "point a stick" } else if wheel.tap_mode { "tap a weapon" } else { "slide to a weapon" }, Color::WHITE),
         };
         let title = title.to_uppercase();
         let longest = title.split_whitespace().map(|t| t.chars().count()).max().unwrap_or(1).max(1) as f32;

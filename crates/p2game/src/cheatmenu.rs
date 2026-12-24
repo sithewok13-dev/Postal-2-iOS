@@ -70,5 +70,10 @@ pub(crate) fn cheat_menu_system(mut commands: Commands, ctl: Res<TouchCtl>, root
                 p.spawn(text(if lit { "ON" } else { "OFF" }, 13.0, if lit { GOLD } else { GREY }));
             });
         }
+        let (x, y, w, h) = m.row(m.rows);
+        let mut row = at(x, y, w, h, 9.0);
+        row.justify_content = JustifyContent::Center;
+        let fill = if *finger == Some(m.rows) { GOLD.with_alpha(0.35) } else { Color::WHITE.with_alpha(0.07) };
+        p.spawn((row, BackgroundColor(fill), BorderColor::all(Color::NONE))).with_child(text("GO TO A DAY OR LEVEL", 13.0, Color::WHITE));
     });
 }

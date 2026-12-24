@@ -40,6 +40,8 @@ targets:
       - sdk: UIKit.framework
       - sdk: Foundation.framework
       - sdk: CoreGraphics.framework
+      - sdk: ImageIO.framework
+      - sdk: Photos.framework
       - sdk: CoreMotion.framework
       - sdk: CoreAudio.framework
       - sdk: AudioToolbox.framework

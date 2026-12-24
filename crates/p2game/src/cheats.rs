@@ -267,7 +267,7 @@ fn give_weapons(vm: &mut Vm, pc: ObjId, pawn: ObjId) {
     report(&format!("cheat: weapons {before} -> {}", weapons(vm, pawn).len()));
 }
 
-fn with_cheats_allowed(vm: &mut Vm, f: impl FnOnce(&mut Vm)) {
+pub(crate) fn with_cheats_allowed(vm: &mut Vm, f: impl FnOnce(&mut Vm)) {
     let game = vm.level.and_then(|l| obj(vm, l, "Game"));
     let was = game.map(|g| CHEAT_FLAGS.map(|n| (n, flag(vm, g, n)))).unwrap_or_default();
     for (n, _) in was.iter().filter(|(n, _)| !n.is_empty()) {

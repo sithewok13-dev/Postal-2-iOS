@@ -448,6 +448,7 @@ fn tag_level_entities(
             Without<bevy::ecs::resource::IsResource>,
             Without<crate::touchctl::OverlayPart>,
             Without<crate::touchctl::OverlayChild>,
+            Without<crate::touchctl::CheatFace>,
             Without<crate::perflog::FpsText>,
         ),
     >,

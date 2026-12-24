@@ -62,20 +62,24 @@ pub(crate) fn install(app: &mut App, sim: &mut Sim, game_root: &std::path::Path)
                 CLICKED.with(|c| c.borrow_mut().push(me));
             }
         });
+        crate::keyboard::level_hook(vm);
     }
     p2game::host::register_level_hook(level_hook);
     level_hook(&sim.game.host, &mut sim.game.world.vm);
+    crate::gyro::install(app, sim);
     let front = Frontend::install(&mut sim.game, game_root, 1600, 900, drive_player);
     let smoke = std::env::args().any(|a| a == "--smoke").then(|| {
         let intro = std::env::args().skip_while(|a| a != "--intro-secs").nth(1).and_then(|s| s.parse().ok()).unwrap_or(120.0);
         crate::smoke::SmokeDriver::new(intro)
     });
     app.insert_resource(crate::touchctl::TouchCtl::load())
-        .add_systems(bevy::prelude::Update, (crate::touchctl::overlay_system, crate::wheel::wheel_system, crate::cheatmenu::cheat_menu_system))
+        .add_systems(bevy::prelude::Update, (crate::touchctl::overlay_system, crate::wheel::wheel_system, crate::cheatmenu::cheat_menu_system, crate::keyboard::bar_system))
         .add_systems(bevy::prelude::PreUpdate, leaving_app)
         .init_resource::<crate::perflog::PerfState>()
         .add_systems(bevy::prelude::Update, crate::perflog::perf_system)
         .add_systems(bevy::prelude::Update, crate::perflog::render_tune);
+    app.add_systems(bevy::prelude::Update, (crate::levels::levels_system, crate::resume::continue_system).after(ui_frame));
+    crate::camera::install(app);
     app.add_plugins(CanvasPlugin { lib, clear: None }).insert_non_send(UiState { front, smoke, shots: Vec::new(), cheats: Default::default() });
     // Draw touch controls after the canvas and all gameplay cameras.
     if cfg!(any(target_os = "android", target_os = "ios")) {
@@ -195,6 +199,7 @@ pub(crate) fn ui_frame(
 ) {
     if sim.travelling || sim.reload {
         touch.travel();
+        crate::gyro::frame(&mut touch, &mut sim, 0.0);
         capture.frozen = false;
         ui.front.frozen = false;
         return;
@@ -227,8 +232,16 @@ pub(crate) fn ui_frame(
     // Physical pixels per logical point: the UI works in physical pixels, touches come in logical.
     let scale = win.physical_width() as f32 / win.width().max(1.0);
     (touch.can_skip, touch.in_scene) = p2game::cinema::cinema().map_or((false, false), |c| (c.can_skip(), c.in_scene()));
-    let touched = crate::touchctl::frame(&mut touch, &touches, (win.width(), win.height()), capture.captured, dt, scale, &mut |c: &str| ui.front.command_key(c));
+    if touch.leaving && !capture.captured {
+        crate::resume::leaving(&mut sim);
+    }
+    crate::resume::frame(&mut touch, &mut sim, ui.front.root(), capture.captured, dt);
+    touch.pad.read(&sim.game.world.vm, ui.front.host.as_ref(), capture.captured);
+    let mut touched = crate::touchctl::frame(&mut touch, &touches, (win.width(), win.height()), capture.captured, dt, scale, &mut |c: &str| ui.front.command_key(c));
+    crate::camera::steer(&mut touch, &sim, &mut touched, dt, scale);
     let had_touch_ev = !touched.events.is_empty();
+    ui.front.stick = touch.pad.walk.into();
+    crate::keyboard::before(&mut touch, &touches, &mut sim, &mut events, &mut typed);
     match touch.cheat_ask.take() {
         Some(CheatAsk::Main) => {
             let on = !ui.cheats.main_on();
@@ -246,6 +259,7 @@ pub(crate) fn ui_frame(
         None => {}
     }
     ui.cheats.frame(&mut sim);
+    crate::levels::frame(&mut touch, &mut sim, dt);
     touch.cheat_on = ui.cheats.main_on();
     touch.switches = Switch::ALL.into_iter().filter(|s| ui.cheats.is_on(*s)).collect();
     if let Some(pc) = sim.game.player_controller {
@@ -268,6 +282,7 @@ pub(crate) fn ui_frame(
             vm.set_prop(pc, "bWantsToSkip", uscript::vm::Value::Byte(down as u8));
         }
     }
+    crate::gyro::frame(&mut touch, &mut sim, dt);
     capture.frozen = touch.holds_game();
     ui.front.frozen = capture.frozen;
     if !touched.execs.is_empty() {
@@ -315,6 +330,7 @@ pub(crate) fn ui_frame(
         (None, None)
     };
     let out = ui.front.frame(&mut sim.game, FrameInput { events: &events, typed: &typed, mouse: mouse_pos, width: w, height: h, dt });
+    crate::keyboard::after(&mut touch, &sim.game.world.vm, ui.front.host.as_ref(), out.menu_up, had_touch_release);
     // SAVE or LOAD tapped: the menu it opened goes on to that page.
     if let Some((action, frames)) = touch.page {
         let done = out.menu_up && frames >= 2 && open_page(&mut sim.game.world.vm, ui.front.root(), if action == p2touch::Action::QuickSave { "save" } else { "load" });
@@ -399,6 +415,7 @@ pub(crate) fn ui_frame(
             (it.x, it.y, it.w, it.h) = (it.x * k + dx, it.y * k + dy, it.w * k, it.h * k);
         }
     }
+    crate::camera::shoot(&mut touch, &mut hud, &mut commands, (w, h), dt);
     // `P2GAME_ITEMS=frame`: lists the canvas items drawn on that frame.
     if crate::envflags::get("P2GAME_ITEMS").and_then(|s| s.parse::<u32>().ok()) == Some(ui.front.frames) {
         for (i, it) in hud.0.items.iter().enumerate() {
@@ -472,7 +489,7 @@ thread_local! {
 /// In game, the 3D camera views from the player (`PlayerCalcView`: the pawn's eye at the
 /// controller's rotation), so script-driven movement and look are what the player sees.
 pub(crate) fn follow_player(mut sim: NonSendMut<Sim>, ui: Res<UiInput>, mut cams: Query<&mut Transform, With<crate::window::FlyCam>>) {
-    if !ui.game_look && !ui.player_view {
+    if !ui.game_look && !ui.player_view || crate::camera::outside() {
         return;
     }
     let Some(pc) = sim.game.player_controller else { return };
@@ -519,13 +536,13 @@ fn unreal_forward(r: [i32; 3]) -> Vec3 {
     Vec3::new(pitch.cos() * yaw.cos(), pitch.sin(), pitch.cos() * yaw.sin())
 }
 
-/// True when the player is not looking through their own pawn's eyes (`bBehindView`, or a view
-/// target other than the pawn).
+/// True when the player is not looking through their own pawn's eyes (`bBehindView`, a view
+/// target other than the pawn, or CAMERA's own view).
 pub(crate) fn third_person(vm: &uscript::vm::Vm, pc: ObjId) -> bool {
     let pawn = vm.get_prop(pc, "Pawn").and_then(|v| v.as_obj());
     let vt = vm.get_prop(pc, "ViewTarget").and_then(|v| v.as_obj());
     let behind = vm.get_prop(pc, "bBehindView").is_some_and(|v| v.as_bool());
-    behind || (vt.is_some() && vt != pawn && vt != Some(pc))
+    crate::camera::outside() || behind || (vt.is_some() && vt != pawn && vt != Some(pc))
 }
 
 /// The camera from script `PlayerCalcView` when the view is third person, else None.

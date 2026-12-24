@@ -14,14 +14,27 @@ This repository contains the port source code. Game data is not included.
 
 ## Controls
 
-- **Move:** the stick appears where your left thumb lands. It walks; push it up onto the arrows above it to run.
+- **Move:** the stick appears where your left thumb lands (the right one with SWAP on). It walks; push it up onto the arrows above it to run.
 - **Look:** drag anywhere else. A drag that starts on FIRE or a button around it looks too.
 - **The game's icons at the top are buttons:** weapon (tap for the next; slide from it for the weapon wheel and lift on a weapon, or hold it and tap one), item (tap to use it, hold for the next one) and heart (tap to heal).
-- **CHEAT (the Dude's face at the top):** hold for god mode, all weapons and endless ammo; hold again to end them. Tap for more: noclip, ignored, slow motion, low gravity, freeze people and third person. These end with the level.
+- **CHEAT (the Dude's face at the top):** hold for god mode, all weapons and endless ammo; hold again to end them. Tap for more: noclip, ignored, slow motion, low gravity, freeze people and third person. These end with the level. GO TO A DAY OR LEVEL lists the days and the installed maps.
+- **CAMERA (beside MAP):** tap for a photo without controls or HUD, hold for a selfie, slide sideways and hold for a burst, slide down to stop the world and fly round it (X goes back). Pictures go to Photos.
 - **Scenes and screens:** tap to skip the ones the game lets you skip.
 - **SAVE / LOAD:** tap for the game's own save or load page. Hold for a moment (a ring fills) to quick save or quick load. Slide off to cancel.
-- **MENU:** tap for the game menu. Hold for the tray: CHEAT (show or hide that button), EDIT, FADE (how strong the controls are drawn), FPS (show the frame rate), LOOK (look speed; hold for normal) and RUN (always run).
+- **MENU:** tap for the game menu. Hold for the tray:
+  - CHEAT: show or hide that button.
+  - EDIT: move, resize or hide buttons.
+  - FADE: how strong the controls are drawn.
+  - FPS: show the frame rate; hold for 60 or 120.
+  - GYRO: aim by turning the phone, off, while touching or always; hold for its speed.
+  - KEYS: type the game's commands. The keyboard also comes up for text boxes in the game's menus.
+  - LOOK: look speed; hold for normal.
+  - RUN: always run.
+  - SWAP: stick on the right, FIRE on the left.
 - **EDIT:** drag a button to move it. Tap one and use - or + to resize it, or HIDE; with none selected, - and + resize them all. Tap one twice to put it back, hold RESET to put them all back.
+
+- **CONTINUE (main menu and the logos before it):** loads the newest save. Leaving the app while playing saves too.
+- **Controllers:** left stick walks and runs, right stick looks, RT fires, LT is ALT, A jumps, B crouches, Y is the next weapon (hold for the wheel), Menu opens the game menu. The touch controls hide until the next touch.
 
 ## Build
 

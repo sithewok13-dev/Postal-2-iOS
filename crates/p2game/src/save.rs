@@ -944,6 +944,10 @@ pub fn load_file_with(game: &mut Game, path: &Path, post_load: bool) -> Result<L
 }
 
 fn write_slot_info(dir: &Path, slot: i32, name: &str, game: &Game) {
+    // The game's own list has no line for it.
+    if slot == RESUME_SLOT {
+        return;
+    }
     let ini = dir.join("SavedGameInfo.ini");
     let mut infos = std::fs::read(&ini).map(|b| p2save::parse_slot_ini(&String::from_utf8_lossy(&b))).unwrap_or_default();
     if infos.len() < p2save::SLOT_COUNT {
@@ -1080,6 +1084,76 @@ pub fn save_dir() -> PathBuf {
 /// the `?load=N` travel URL the Load Game menu sends.
 pub fn request_load(n: i32) {
     REQUESTS.with(|r| r.borrow_mut().load = Some(n));
+}
+
+/// The slot of the save made when the app is left: none of the game's own, which its Load and Save
+/// pages, quick save and autosave go by.
+pub const RESUME_SLOT: i32 = 990;
+
+/// Saves into [`RESUME_SLOT`], at once.
+pub fn save_resume(game: &mut Game) -> std::io::Result<SaveStats> {
+    let name = slot_display_name(game);
+    save_slot(game, &save_dir(), RESUME_SLOT, &name)
+}
+
+/// The saves there are, the newest file first: slot and time.
+pub fn saves(dir: &Path) -> Vec<(i32, std::time::SystemTime)> {
+    let slot = |n: &str| n.strip_prefix("Save")?.strip_suffix(".usa")?.parse::<i32>().ok();
+    let mut v: Vec<_> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let slot = slot(e.file_name().to_str()?)?;
+            let m = e.metadata().ok().filter(|m| m.is_file() && m.len() > 0)?;
+            Some((slot, m.modified().ok()?))
+        })
+        .collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    v
+}
+
+/// What a save is called (`Day - Level Title - Difficulty - Game`): at the end of our own file
+/// beside it, else in the game's list.
+pub fn slot_title(dir: &Path, slot: i32) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let tail = || {
+        let mut f = std::fs::File::open(slot_path(dir, slot).with_extension("p2r")).ok()?;
+        let len = f.metadata().ok()?.len();
+        f.seek(SeekFrom::Start(len.saturating_sub(1024))).ok()?;
+        let mut b = Vec::new();
+        f.read_to_end(&mut b).ok()?;
+        String::from_utf8_lossy(&b).lines().rev().find_map(|l| l.strip_prefix("slot_name=").map(str::to_string))
+    };
+    let listed = || {
+        let b = std::fs::read(dir.join("SavedGameInfo.ini")).ok()?;
+        Some(p2save::parse_slot_ini(&String::from_utf8_lossy(&b)).get(usize::try_from(slot).ok()?)?.name.clone())
+    };
+    tail().or_else(listed).map(|n| n.trim().to_string()).filter(|n| !n.is_empty())
+}
+
+/// Why a save can't be loaded, if it can't. Loading replaces the level, so this is asked first.
+pub fn save_problem(game: &Game, path: &Path) -> Option<String> {
+    // (the reader trusts the counts in the file, and gives up on wild ones with a panic)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| file_problem(game, path))).unwrap_or_else(|_| Some("the file is damaged".into()))
+}
+
+fn file_problem(game: &Game, path: &Path) -> Option<String> {
+    let pkg = match Package::open(path) {
+        Ok(p) => p,
+        Err(e) => return Some(format!("the file can't be read ({e})")),
+    };
+    if pkg.exports.iter().any(|e| e.offset.checked_add(e.size).is_none_or(|end| end > pkg.data.len())) {
+        return Some("the file is cut short".into());
+    }
+    if !(0..pkg.exports.len()).any(|i| pkg.export_class(i).eq_ignore_ascii_case("LevelInfo")) {
+        return Some("the file holds no level".into());
+    }
+    let Some(map) = read_sidecar(&path.with_extension("p2r")).map.or_else(|| level_url_map(&pkg)) else { return Some("its level is not known".into()) };
+    match game.world.files.path(&map).filter(|p| p.is_file()) {
+        Some(_) => None,
+        None => Some(format!("the map {map} is missing")),
+    }
 }
 
 /// Takes pending requests (call after each frame) and performs them.
@@ -1252,6 +1326,28 @@ mod tests {
     fn time_format() {
         assert_eq!(format_time(1755094169), "2025-08-13 : 14:09");
         assert_eq!(format_time(0), "1970-01-01 : 00:00");
+    }
+
+    #[test]
+    fn saves_are_listed_newest_first_with_their_names() {
+        let dir = std::env::temp_dir().join(format!("p2save_list_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(saves(&dir).is_empty(), "no folder yet");
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = std::time::SystemTime::now();
+        for (name, age) in [("Save3.usa", 50), ("Save20.usa", 90), ("Save990.usa", 10), ("Save4.usa.tmp", 1), ("SaveRT.usa", 1), ("Save3.p2r", 1)] {
+            let f = std::fs::File::create(dir.join(name)).unwrap();
+            (&f).write_all(b"x").unwrap();
+            f.set_modified(now - std::time::Duration::from_secs(age)).unwrap();
+        }
+        std::fs::write(dir.join("Save5.usa"), b"").unwrap();
+        assert_eq!(saves(&dir).iter().map(|s| s.0).collect::<Vec<_>>(), [RESUME_SLOT, 3, 20], "an empty file is no save");
+        std::fs::write(dir.join("Save990.p2r"), format!("map=x\n{}slot_name=Friday - The Mall - Average - POSTAL 2\n", "code a b 1\n".repeat(500))).unwrap();
+        std::fs::write(dir.join("SavedGameInfo.ini"), "[FPSGame.SlotInfoMgr]\nSlots=(Name=\"\")\nSlots=(Name=\"\")\nSlots=(Name=\"\")\nSlots=(Name=\"Monday - Suburbs\")\n").unwrap();
+        assert_eq!(slot_title(&dir, RESUME_SLOT).as_deref(), Some("Friday - The Mall - Average - POSTAL 2"));
+        assert_eq!(slot_title(&dir, 3).as_deref(), Some("Monday - Suburbs"));
+        assert_eq!((slot_title(&dir, 2), slot_title(&dir, 20)), (None, None));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

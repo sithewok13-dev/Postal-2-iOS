@@ -657,7 +657,7 @@ fn apply(
 
 /// `FPSLimit`: sleeps out the rest of the frame budget.
 fn frame_limit(mut next: Local<Option<std::time::Instant>>) {
-    let n = with_video(|v| v.fps_limit);
+    let n = crate::gyro::sleep_limit(with_video(|v| v.fps_limit));
     if n == 0 {
         *next = None;
         return;

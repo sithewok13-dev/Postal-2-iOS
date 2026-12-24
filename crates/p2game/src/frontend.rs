@@ -153,6 +153,8 @@ pub(crate) struct Frontend {
     pub frames: u32,
     /// The player holds still (the weapon wheel is open).
     pub frozen: bool,
+    /// The way a controller's stick walks: right, forward (at most 1 in length).
+    pub stick: (f32, f32),
     /// A menu or a full-screen screen had the keys in the last frame.
     was_captured: bool,
     /// Script-driven player movement (off: fly camera only).
@@ -196,7 +198,7 @@ impl Frontend {
         MATERIALS.with(|m| *m.borrow_mut() = Some(db));
         p2game::host::register_level_hook(level_hook);
         level_hook(&game.host, &mut game.world.vm);
-        Frontend { host: None, input, shell, level_key: 0, frames: 0, frozen: false, was_captured: false, drive_player, menu_shown: false, map_scripts_menu: None }
+        Frontend { host: None, input, shell, level_key: 0, frames: 0, frozen: false, stick: (0.0, 0.0), was_captured: false, drive_player, menu_shown: false, map_scripts_menu: None }
     }
 
     /// The key the player has bound to a command (`Fire`, `Jump`, ...), or for `Axis <name> +` or
@@ -425,12 +427,22 @@ impl Frontend {
         }
         // Typed characters for console/edit boxes (KeyType).
         for ch in inp.typed {
-            mh.key_type(vm, Key::UNICODE.0, &ch.to_string());
+            // The key is the character's own code, which is all the menus' text boxes look at.
+            mh.key_type(vm, u8::try_from(*ch as u32).unwrap_or(Key::UNICODE.0), &ch.to_string());
         }
         if let (Some(pc), true) = (pc, self.drive_player) {
             let mut t = PcTarget { vm, pc };
             input.finish_frame(&mut t, dt);
             drop(input);
+            // A controller's stick walks as the movement keys do, but in any direction. Always at
+            // their full strength (1200, then the frame scale): the game goes by the direction only,
+            // and how fast is up to its walk key.
+            if self.stick != (0.0, 0.0) && !out.captured {
+                for (axis, v) in [("aBaseY", self.stick.1), ("aStrafe", self.stick.0)] {
+                    let keys = vm.get_prop(pc, axis).map(|v| v.as_float()).unwrap_or(0.0);
+                    vm.set_prop(pc, axis, Value::Float(keys + v * 1200.0 * 20.0));
+                }
+            }
             // PlayerTick: PlayerInput (axis remap, mouse smoothing) then PlayerMove (state code).
             if !out.captured && !self.frozen && !vm.objects[pc].deleted {
                 let r0 = vm.get_prop(pc, "Rotation").cloned();
@@ -685,8 +697,13 @@ fn exec_target_exists(vm: &mut Vm, pc: ObjId, f: &str) -> bool {
 /// Runs an exec command the way the engine's console does: an exec function on the
 /// PlayerController, its CheatManager, pawn/weapon/HUD/GameInfo, or a host console command.
 pub(crate) fn exec_command(vm: &mut Vm, pc: ObjId, command: &str) -> bool {
+    exec_answer(vm, pc, command).0
+}
+
+/// The same, with what the host's console answered if it was no exec function.
+pub(crate) fn exec_answer(vm: &mut Vm, pc: ObjId, command: &str) -> (bool, Option<String>) {
     let mut it = command.splitn(2, char::is_whitespace);
-    let Some(f) = it.next().filter(|f| !f.is_empty()) else { return false };
+    let Some(f) = it.next().filter(|f| !f.is_empty()) else { return (false, None) };
     let rest = it.next().unwrap_or("");
     for t in exec_targets(vm, pc) {
         let c = vm.objects[t].class;
@@ -696,18 +713,18 @@ pub(crate) fn exec_command(vm: &mut Vm, pc: ObjId, command: &str) -> bool {
             if let Err(e) = vm.call_event(t, f, args) {
                 vm.record_error(&format!("exec {f}"), &e);
             }
-            return true;
+            return (true, None);
         }
     }
     // Not an exec function: the engine console chain (UInput::Exec for `set input`/key queries,
     // then the host's console commands).
     let reply = natives::console_command(vm, Some(pc), command);
     if crate::envflags::set("P2GAME_EXEC") {
-        if let Some(r) = reply.filter(|r| !r.is_empty()) {
+        if let Some(r) = reply.as_ref().filter(|r| !r.is_empty()) {
             println!("   console reply: {r}");
         }
     }
-    false
+    (false, reply)
 }
 
 /// `PlayerController.CheatManager` from `CheatClass` when script has not made one yet (the engine

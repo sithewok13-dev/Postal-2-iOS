@@ -13,6 +13,7 @@
 //!   speed, RUN), which the same finger can slide onto.
 //! - CHEAT: a hold switches the main cheat, a tap opens its menu (see `cheats`), the world holding
 //!   still. A touch off the menu closes it and does nothing else.
+//! - CAMERA: a tap takes a photo, a hold a selfie, a slide a burst or Action Freeze (see `camera`).
 //! - During a scene only MENU is shown, and a tap skips it if the game allows that.
 //! - While a menu is up a tap is a click at its position, and a drag the mouse with its button down.
 //! On desktop there are no touches, so nothing here runs.
@@ -23,13 +24,14 @@ use bevy::input::touch::Touches;
 use bevy::prelude::*;
 use p2input::bevy_map::InputEvent;
 use p2input::{Action as KeyAction, Key};
-use p2touch::{Action, Aim, Button, CheatMenu, Layout, Screen, Wheel};
+use p2touch::{Action, Aim, Button, CheatMenu, Gyro, Layout, Screen, Wheel};
 
+use crate::camera::Slid;
 use crate::cheats::Switch;
 use crate::wheel::Weapon;
 
 /// The walk key's names in the game's bindings (`Shift=Walking`).
-const WALK: [&str; 2] = ["Walking", "Button bRun"];
+pub(crate) const WALK: [&str; 2] = ["Walking", "Button bRun"];
 /// The stick's ways: the usual names of the game's bindings, then the axis they move, so a way is
 /// found whatever its name is (see `Frontend::command_key`).
 const FORWARD: [&str; 2] = ["MoveForward", "Axis aBaseY +"];
@@ -63,6 +65,8 @@ enum Zone {
     Look,
     /// Anywhere, during a scene that can be skipped.
     Skip,
+    /// CONTINUE, over the main menu (see `resume`).
+    Continue,
     /// Does nothing until it lifts.
     Dead,
 }
@@ -78,8 +82,10 @@ pub(crate) struct OpenWheel {
     pub tap_mode: bool,
     /// The finger that opened it by sliding.
     slide: Option<Slide>,
-    /// The latest other finger.
+    /// The latest other finger, or the controller's stick (`PAD`).
     finger: Option<(u64, Aim)>,
+    /// The controller's button opened it.
+    pub pad: bool,
 }
 
 struct Slide {
@@ -259,8 +265,17 @@ pub(crate) struct TouchCtl {
     pub(crate) leaving: bool,
     /// The game drew its icons lately (seconds since), so the buttons on them need no round.
     icons_ago: f32,
+    /// The game controller.
+    pub(crate) pad: crate::pad::Pad,
     pub(crate) cheat_menu: Option<OpenCheats>,
+    /// CHEAT's list of days and levels.
+    pub(crate) levels: crate::levels::Levels,
+    pub(crate) resume: crate::resume::Offer,
     pub(crate) cheat_ask: Option<CheatAsk>,
+    /// KEYS was tapped (see `keyboard`).
+    pub(crate) want_keys: bool,
+    pub(crate) camera: crate::camera::Camera,
+    pub(crate) keys: crate::keyboard::Keyboard,
     /// The cheats as they are, for drawing.
     pub(crate) cheat_on: bool,
     pub(crate) switches: Vec<Switch>,
@@ -317,7 +332,7 @@ fn safe_area() -> [f32; 4] {
 }
 
 /// A light tick (0) or a thump (1) under the finger.
-fn buzz(_kind: i32) {
+pub(crate) fn buzz(_kind: i32) {
     #[cfg(target_os = "ios")]
     unsafe {
         p2_ios_buzz(_kind);
@@ -351,8 +366,14 @@ impl TouchCtl {
             hidden: false,
             leaving: false,
             icons_ago: 0.0,
+            pad: Default::default(),
             cheat_menu: None,
+            levels: Default::default(),
+            resume: Default::default(),
             cheat_ask: None,
+            want_keys: false,
+            camera: Default::default(),
+            keys: Default::default(),
             cheat_on: false,
             switches: Vec::new(),
             burst: 0.0,
@@ -377,12 +398,17 @@ impl TouchCtl {
         self.wheel = None;
         self.want_wheel = None;
         self.cheat_menu = None;
+        self.levels.close();
+        self.camera.stop();
+        self.keys.close();
     }
 
     /// The level goes away: also what was still to come of earlier taps.
     pub(crate) fn travel(&mut self) {
+        self.pad.rest();
         self.stop_edit();
         self.release_all();
+        self.keys.travel();
         self.hidden = true;
         // A menu tap or drag on its way: the mouse button goes up at the next frame.
         let tap = self.pending_tap.take().is_some_and(|t| t.frame >= 1);
@@ -395,9 +421,10 @@ impl TouchCtl {
         self.skipping = 0.0;
     }
 
-    /// The world holds still for the wheel, CHEAT's menu and the editor.
+    /// The world holds still for the wheel, CHEAT's menu, the editor, Action Freeze and the command
+    /// line.
     pub(crate) fn holds_game(&self) -> bool {
-        self.wheel.is_some() || self.cheat_menu.is_some() || self.edit
+        self.wheel.is_some() || self.cheat_menu.is_some() || self.levels.is_open() || self.edit || self.camera.frozen() || self.keys.busy()
     }
 
     /// A short message under the top row.
@@ -426,9 +453,10 @@ impl TouchCtl {
             geo: Wheel::new(weapons.len(), &self.screen),
             current: weapons.iter().position(|w| Some(w.id) == current),
             weapons,
-            tap_mode: held,
-            slide: Some(Slide { id, start, origin: start, armed: false, aim: Aim::None }),
+            tap_mode: held && id != PAD,
+            slide: (id != PAD).then_some(Slide { id, start, origin: start, armed: false, aim: Aim::None }),
             finger: None,
+            pad: id == PAD,
         });
     }
 
@@ -447,7 +475,7 @@ impl TouchCtl {
             w.moved(t.id(), t.position());
         }
         // Gone without a lift seen above: a tap within this frame, or canceled by the system.
-        if let Some((id, aim)) = w.finger.filter(|f| touches.get_pressed(f.0).is_none()) {
+        if let Some((id, aim)) = w.finger.filter(|f| f.0 != PAD && touches.get_pressed(f.0).is_none()) {
             w.finger = None;
             if touches.just_released(id) && !matches!(aim, Aim::Slice(i) if !w.weapons[i].usable) {
                 close = close.or(Some(aim));
@@ -504,12 +532,39 @@ impl TouchCtl {
         if let Some(t) = touches.get_released(id).filter(|_| touches.just_released(id)) {
             m.finger = None;
             if m.geo.row_at(t.position().x, t.position().y) == Some(row) {
-                self.cheat_ask = Some(CheatAsk::Switch(Switch::ALL[row]));
+                match Switch::ALL.get(row) {
+                    Some(s) => self.cheat_ask = Some(CheatAsk::Switch(*s)),
+                    None => {
+                        self.cheat_menu = None;
+                        self.levels.ask();
+                    }
+                }
                 buzz(0);
             }
         } else if touches.get_pressed(id).is_none() {
             m.finger = None;
         }
+    }
+
+    /// A button of MENU's tray, held.
+    fn hold_tray(&mut self, a: Action) {
+        match a {
+            Action::Look => {
+                self.layout.look_sensitivity = 1.0;
+                self.say("Normal look speed");
+            }
+            Action::Gyro => {
+                self.layout.next_gyro_speed();
+                self.say(format!("Gyro speed {}x", self.layout.gyro_speed));
+            }
+            Action::Fps => {
+                self.layout.max_fps = if self.layout.max_fps > 60 { 60 } else { 120 };
+                self.say(if self.layout.max_fps > 60 { "120 FPS: smoother, uses more battery" } else { "60 FPS: cooler, uses less battery" });
+            }
+            _ => return,
+        }
+        self.save_layout();
+        buzz(1);
     }
 
     /// A button of MENU's tray.
@@ -540,6 +595,27 @@ impl TouchCtl {
             Action::Fps => self.layout.fps = !self.layout.fps,
             Action::Look => self.layout.next_look(),
             Action::Fade => self.layout.next_fade(),
+            Action::Gyro => {
+                self.layout.next_gyro();
+                self.say(match self.layout.gyro {
+                    Gyro::Off => "Gyro aiming off",
+                    Gyro::Touch => "Turning the phone aims while you touch",
+                    Gyro::Always => "Turning the phone always aims",
+                });
+            }
+            Action::Swap => {
+                self.layout.next_swap();
+                if self.custom {
+                    // Something may have been put on the other side.
+                    self.settle(None);
+                }
+                self.say(if self.layout.swap { "Stick right, FIRE left" } else { "Stick left, FIRE right" });
+            }
+            Action::Keys => {
+                self.release_all();
+                self.want_keys = true;
+                return;
+            }
             _ => return,
         }
         self.save_layout();
@@ -549,6 +625,7 @@ impl TouchCtl {
     fn sync(&mut self, out: &mut TouchFrame) {
         let mut want: Vec<Key> = std::mem::take(&mut self.taps);
         want.extend(self.fingers.values().flat_map(|f| f.keys.iter().copied()));
+        want.extend(self.pad.keys.iter().copied());
         want.sort();
         want.dedup();
         out.events.extend(self.down.iter().filter(|k| !want.contains(k)).map(|k| ev(*k, KeyAction::Release, 0.0)));
@@ -577,6 +654,15 @@ impl TouchCtl {
         let moved = (f.last - f.start).length();
         match f.zone {
             Zone::Stick => self.stick = None,
+            Zone::Button(Action::Camera) if !f.done => self.camera.tapped(),
+            // The X there while the world is frozen.
+            Zone::Button(Action::Pause) if self.camera.frozen() => {
+                if !f.done {
+                    self.camera.stop();
+                    self.let_go();
+                    buzz(0);
+                }
+            }
             Zone::Button(Action::Pause) if !f.done => {
                 self.let_go();
                 self.taps.push(Key::ESCAPE);
@@ -605,6 +691,10 @@ impl TouchCtl {
             }
             Zone::Skip if moved <= SKIP_SLOP && f.age <= SKIP_TAP_SECS => {
                 self.skipping = SKIP_SECS;
+                buzz(1);
+            }
+            Zone::Continue if self.resume.covers(f.last) => {
+                self.resume.tap();
                 buzz(1);
             }
             Zone::MenuBack if moved <= TAP_SLOP => self.taps.push(Key::ESCAPE),
@@ -665,6 +755,24 @@ impl TouchCtl {
         self.layout.fps && !self.menu && !self.hidden
     }
 
+    /// Whether GYRO's sensor is to run (in play), whether it aims now, and how far the view turns for
+    /// a turn of the phone.
+    pub(crate) fn gyro(&self) -> (bool, bool, f32) {
+        let mode = self.layout.gyro;
+        let runs = mode != Gyro::Off && !self.menu && !self.hidden && !self.can_skip && !self.in_scene;
+        let touching = || self.fingers.values().any(|f| match f.zone {
+            Zone::Stick | Zone::Look => true,
+            Zone::Button(a) => a.looks(),
+            _ => false,
+        });
+        let aims = runs && !self.tray && !self.holds_game() && (mode == Gyro::Always || touching());
+        (runs, aims, self.layout.gyro_speed)
+    }
+
+    pub(crate) fn max_fps(&self) -> u32 {
+        self.layout.max_fps
+    }
+
     /// The screen changed (or its safe area became known): lay the controls out for it.
     fn set_screen(&mut self, (w, h): (f32, f32)) {
         let [left, right, top, bottom] = safe_area();
@@ -672,7 +780,7 @@ impl TouchCtl {
         if screen != self.screen {
             self.screen = screen;
             if !self.custom {
-                self.layout.buttons = Layout::standard(&screen).buttons;
+                self.layout.buttons = self.layout.normal(&screen).buttons;
                 self.layout.tidy();
             } else {
                 // Buttons the file doesn't name go by the new screen.
@@ -735,8 +843,11 @@ impl TouchCtl {
         self.layout = layout;
         self.custom = text.lines().any(|l| l.trim_start().starts_with("button"));
         if self.custom {
-            // It may be from another phone's screen.
-            for a in Action::ALL.into_iter().filter(|a| self.layout.button(*a).is_some_and(|b| b.visible) ).collect::<Vec<_>>() {
+            // It may be from another phone's screen. A button newer than the file gives way first.
+            let named = |a: &Action| text.lines().any(|l| l.split_whitespace().take(2).eq(["button", a.name()]));
+            let mut shown: Vec<Action> = Action::ALL.into_iter().filter(|a| self.layout.button(*a).is_some_and(|b| b.visible)).collect();
+            shown.sort_by_key(named);
+            for a in shown {
                 self.layout.settle(a, &self.screen, &[]);
             }
         }
@@ -751,7 +862,8 @@ impl TouchCtl {
 
     /// How full a button's hold ring is (0..1).
     fn hold_fill(&self, a: Action) -> f32 {
-        let Some(secs) = a.hold_secs() else { return 0.0 };
+        // (MENU is the X while the world is frozen, which has no hold)
+        let Some(secs) = a.hold_secs().filter(|_| !(self.camera.frozen() && a == Action::Pause)) else { return 0.0 };
         let held = self.fingers.values().filter(|f| (f.zone == Zone::Button(a) || f.zone == Zone::Tray(a)) && !f.done).map(|f| f.age / secs);
         held.fold(0.0, f32::max).min(1.0)
     }
@@ -786,7 +898,7 @@ pub(crate) fn hint_name(query: &str) -> Option<String> {
         Some(x) => x,
         None => rest.trim().split_once(char::is_whitespace).unwrap_or((rest.trim(), "")),
     };
-    let label = Action::label_for(command)?;
+    let label = crate::pad::label_for(command).or_else(|| Action::label_for(command))?;
     Some(if matches!(n.trim(), "" | "0") { label } else { String::new() })
 }
 
@@ -818,6 +930,7 @@ pub(crate) fn frame(
             ctl.toast = None;
         }
     }
+    crate::pad::frame(ctl, touches.iter_just_pressed().next().is_some(), menu, dt, scale, resolve, &mut out);
     let scene = (ctl.can_skip || ctl.in_scene) && !menu;
     let was_scene = std::mem::replace(&mut ctl.was_scene, scene);
     if menu || scene {
@@ -826,8 +939,11 @@ pub(crate) fn frame(
     // A menu opening (or closing) mid-touch must not leave keys held: the matching release would
     // arrive while the game no longer listens (the character kept walking by itself).
     if menu != was_menu || scene != was_scene {
+        // (the start-up scenes and the menu they end in come and go under a finger on CONTINUE)
+        let resume: Vec<(u64, Finger)> = ctl.fingers.extract_if(|_, f| f.zone == Zone::Continue).collect();
         let waiting: Vec<u64> = ctl.fingers.iter().filter(|(_, f)| f.zone == Zone::Skip).map(|(id, _)| *id).collect();
         ctl.release_all();
+        ctl.fingers.extend(resume);
         // Play goes on under a finger that is down already.
         if was_scene && !menu {
             for t in waiting.iter().filter_map(|id| touches.get_pressed(*id)) {
@@ -846,19 +962,25 @@ pub(crate) fn frame(
         ctl.sync(&mut out);
         return out;
     }
-    if ctl.wheel.is_some() || ctl.cheat_menu.is_some() || ctl.edit {
+    if ctl.wheel.is_some() || ctl.cheat_menu.is_some() || ctl.levels.is_open() || ctl.edit || ctl.keys.busy() {
         ctl.fingers.clear();
         ctl.stick = None;
         if ctl.wheel.is_some() {
             ctl.wheel_frame(touches);
         } else if ctl.cheat_menu.is_some() {
             ctl.cheat_frame(touches);
-        } else {
+        } else if ctl.levels.is_open() {
+            ctl.levels.touch(touches, dt);
+        } else if ctl.edit {
             edit_frame(ctl, touches, dt);
         }
         ctl.sync(&mut out);
         return out;
     }
+
+    // The stick, JUMP and CROUCH fly the camera while the world is frozen: the game hears nothing.
+    let still = ctl.camera.frozen();
+    let resolve: &mut dyn FnMut(&str) -> Option<Key> = &mut |c: &str| if still { None } else { resolve(c) };
 
     // A menu finger that went too far for a tap is the mouse with its button down.
     let mut drag_at = None;
@@ -919,8 +1041,9 @@ pub(crate) fn frame(
             ctl.lift(f, scale, resolve, &mut out);
         }
     }
-    // One of them opened CHEAT's menu or the editor: a finger landing now is not for the game.
-    if ctl.cheat_menu.is_some() || ctl.edit {
+    // One of them opened CHEAT's menu, the editor or the command line: a finger landing now is not
+    // for the game.
+    if ctl.cheat_menu.is_some() || ctl.edit || ctl.want_keys {
         ctl.sync(&mut out);
         return out;
     }
@@ -933,9 +1056,14 @@ pub(crate) fn frame(
             ctl.stick = None;
         }
         let tray = if ctl.tray && !scene { screen.tray_hit(p.x, p.y) } else { None };
-        let zone = if menu && (ctl.grace > 0.0 || ctl.page.is_some()) {
+        let zone = if ctl.resume.covers(p) {
+            Zone::Continue
+        } else if menu && (ctl.grace > 0.0 || ctl.page.is_some() || ctl.keys.covers(p, &screen)) {
             Zone::Dead
-        } else if menu && ctl.menu_back && p.x < w * 0.15 && p.y < h * 0.20 {
+        } else if ctl.pad.blind && !menu && !scene {
+            // The controls were hidden: this finger only brings them back.
+            Zone::Dead
+        } else if menu && ctl.menu_back && !ctl.pad.blind && p.x < w * 0.15 && p.y < h * 0.20 {
             Zone::MenuBack
         } else if menu {
             if ctl.menu_drag.is_none() {
@@ -944,7 +1072,7 @@ pub(crate) fn frame(
             Zone::Menu
         } else if let Some(a) = tray {
             Zone::Tray(a)
-        } else if let Some(a) = ctl.layout.hit(p.x, p.y, w, h).filter(|a| !scene || *a == Action::Pause) {
+        } else if let Some(a) = ctl.layout.hit(p.x, p.y, w, h).filter(|a| (!scene || *a == Action::Pause && !ctl.pad.blind) && (!ctl.camera.frozen() || crate::camera::works_frozen(*a))) {
             Zone::Button(a)
         } else if scene {
             if ctl.can_skip { Zone::Skip } else { Zone::Dead }
@@ -973,7 +1101,8 @@ pub(crate) fn frame(
     // Fingers still down: stick, look drags, holds, menu hover.
     let mut held_now: Vec<Action> = Vec::new();
     let mut want_wheel = None;
-    let mut normal_look = false;
+    let mut tray_held = None;
+    let mut froze = false;
     for t in touches.iter() {
         let p = t.position();
         let Some(f) = ctl.fingers.get_mut(&t.id()) else { continue };
@@ -986,6 +1115,10 @@ pub(crate) fn frame(
                 f.done = true;
                 want_wheel = Some((t.id(), f.start, false));
             }
+        } else if f.zone == Zone::Button(Action::Camera) && !f.done {
+            let did = ctl.camera.slid(p - f.start);
+            f.done = did != Slid::None;
+            froze |= did == Slid::Freeze;
         } else if matches!(f.zone, Zone::Button(a) if a.acts_on_lift()) && slid > ICON_SLOP {
             f.zone = Zone::Look;
         }
@@ -1027,9 +1160,10 @@ pub(crate) fn frame(
             }
             Zone::Button(a) => {
                 look = a.looks();
-                if let Some(secs) = a.hold_secs().filter(|_| !f.done && !(scene && a == Action::Pause)) {
+                if let Some(secs) = a.hold_secs().filter(|_| !f.done && !((scene || ctl.camera.frozen()) && a == Action::Pause)) {
                     if !ctl.layout.still_on(a, p.x, p.y, &screen) {
-                        f.done = true;
+                        // (CAMERA's slide down leaves it)
+                        f.done = a != Action::Camera;
                     } else if f.age >= secs {
                         f.done = true;
                         if a == Action::NextWeapon {
@@ -1040,9 +1174,9 @@ pub(crate) fn frame(
                     }
                 }
             }
-            Zone::Tray(Action::Look) if !f.done && f.age >= 0.45 && screen.tray_hit(p.x, p.y) == Some(Action::Look) => {
+            Zone::Tray(a) if !f.done && a.hold_secs().is_some_and(|secs| f.age >= secs) && screen.tray_hit(p.x, p.y) == Some(a) => {
                 f.done = true;
-                normal_look = true;
+                tray_held = Some(a);
             }
             _ => {}
         }
@@ -1050,13 +1184,16 @@ pub(crate) fn frame(
             look_by(d, ctl.layout.look_sensitivity, scale, &mut out);
         }
     }
-    if normal_look {
-        ctl.layout.look_sensitivity = 1.0;
-        ctl.save_layout();
-        ctl.say("Normal look speed");
+    if froze {
+        ctl.let_go();
+        // (the tap of the same frame isn't for a world that holds still)
+        ctl.taps.clear();
         buzz(1);
     }
-    ctl.want_wheel = want_wheel;
+    if let Some(a) = tray_held {
+        ctl.hold_tray(a);
+    }
+    ctl.want_wheel = want_wheel.or(ctl.pad.ask_wheel.then_some((PAD, Vec2::ZERO, true)));
     // Both held at once: SAVE wins, so a slip can't throw away progress.
     let saving = ctl.pressed(Action::QuickSave);
     for a in held_now {
@@ -1069,6 +1206,7 @@ pub(crate) fn frame(
                 ctl.cheat_ask = Some(CheatAsk::Main);
                 buzz(1);
             }
+            Action::Camera => ctl.camera.held(),
             Action::QuickLoad if saving => {}
             _ => {
                 buzz(1);
@@ -1097,22 +1235,135 @@ pub(crate) fn frame(
         d.frame = d.frame.min(2);
     }
     out.mouse = tap_at.or(drag_at).or(out.mouse);
+    if still && !ctl.camera.frozen() {
+        // The last of a drag that turned the free camera must not turn the Dude.
+        out.events.retain(|e| !e.key.is_axis());
+    }
     ctl.sync(&mut out);
     out
 }
 
-fn look_by(d: Vec2, g: f32, scale: f32, out: &mut TouchFrame) {
-    // On iOS we lower UIView.contentScaleFactor (e.g. 3.0 -> 1.5) to cut GPU
-    // fillrate; keep camera look delta independent of render scale.
-    let look_scale = if cfg!(target_os = "ios") { 3.0 } else { scale };
+/// On iOS we lower UIView.contentScaleFactor (e.g. 3.0 -> 1.5) to cut GPU
+/// fillrate; keep camera look delta independent of render scale.
+pub(crate) fn look_scale(scale: f32) -> f32 {
+    if cfg!(target_os = "ios") { 3.0 } else { scale }
+}
+
+pub(crate) fn look_by(d: Vec2, g: f32, scale: f32, out: &mut TouchFrame) {
+    let look_scale = look_scale(scale);
     out.events.push(ev(Key::MOUSE_X, KeyAction::Axis, d.x * g * look_scale));
     out.events.push(ev(Key::MOUSE_Y, KeyAction::Axis, -d.y * g * look_scale * LOOK_Y));
 }
 
+/// The controller, where a finger's id goes.
+const PAD: u64 = u64::MAX;
+
+/// What the game controller does here (see `pad`).
 impl TouchCtl {
+    /// Presses a button's key for this frame. The result is for the controller to hold on to.
+    pub(crate) fn pad_press(&mut self, a: Action, resolve: &mut dyn FnMut(&str) -> Option<Key>, out: &mut TouchFrame) -> Option<Key> {
+        if a == Action::Run {
+            self.use_tray(a);
+            if !self.layout.always_run {
+                self.say("Walk, or push further to run");
+            }
+            return None;
+        }
+        self.press(a, resolve, out)
+    }
+
+    pub(crate) fn pad_tap(&mut self, key: Key) {
+        self.taps.push(key);
+    }
+
+    /// The game's menu.
+    pub(crate) fn pad_menu(&mut self) {
+        self.let_go();
+        self.taps.push(Key::ESCAPE);
+    }
+
+    pub(crate) fn pad_skip(&mut self) {
+        self.skipping = SKIP_SECS;
+    }
+
+    /// A menu tap there, unless one is still going on.
+    pub(crate) fn pad_click(&mut self, p: Vec2) {
+        if self.pending_tap.is_none() && self.menu_drag.is_none() {
+            self.pending_tap = Some(PendingTap { pos: p.into(), frame: 0 });
+        }
+    }
+
+    /// The look speed, and whether RUN is on.
+    pub(crate) fn pad_settings(&self) -> (f32, bool) {
+        (self.layout.look_sensitivity, self.layout.always_run)
+    }
+
+    /// The touch controls hide.
+    pub(crate) fn pad_took_over(&mut self) {
+        self.tray = false;
+    }
+
+    /// Closes what a finger opened.
+    pub(crate) fn pad_close(&mut self) {
+        self.stop_edit();
+        self.wheel = None;
+        self.cheat_menu = None;
+        self.levels.close();
+        if self.keys.busy() {
+            self.keys.close();
+        }
+        if self.camera.frozen() {
+            self.camera.stop();
+            // A finger that flew the camera isn't for the Dude.
+            self.let_go();
+        }
+    }
+
+    /// The wheel the controller opened: whether it stays open by itself, and whether the weapon
+    /// pointed at, if any, can be taken.
+    pub(crate) fn pad_wheel(&self) -> Option<(bool, Option<bool>)> {
+        let w = self.wheel.as_ref().filter(|w| w.pad)?;
+        Some((w.tap_mode, if let Aim::Slice(i) = w.hot() { Some(w.weapons[i].usable) } else { None }))
+    }
+
+    /// The stick points there (degrees, clockwise from up), or nowhere.
+    pub(crate) fn pad_wheel_aim(&mut self, deg: Option<f32>) {
+        let Some(w) = self.wheel.as_mut() else { return };
+        let now = w.finger.filter(|f| f.0 == PAD).map_or(Aim::None, |f| f.1);
+        w.finger = deg.map(|d| (PAD, w.geo.aim(d, now)));
+    }
+
+    pub(crate) fn pad_wheel_stay(&mut self) {
+        if let Some(w) = self.wheel.as_mut() {
+            w.tap_mode = true;
+        }
+    }
+
+    pub(crate) fn pad_wheel_close(&mut self, take: bool) {
+        let Some(w) = self.wheel.take() else { return };
+        if let (true, Aim::Slice(i)) = (take, w.hot()) {
+            self.picked = Some(w.weapons[i].id).filter(|_| w.current != Some(i));
+        }
+    }
+}
+
+impl TouchCtl {
+    /// For CAMERA: whether a finger is on it, the stick (right, forward; at most 1 long), and JUMP
+    /// against CROUCH.
+    pub(crate) fn flying(&self) -> (bool, Vec2, f32) {
+        let push = self.stick.map_or(Vec2::ZERO, |s| s.thumb / p2touch::STICK_RADIUS * Vec2::new(1.0, -1.0));
+        let push = push.normalize_or_zero() * ((push.length() - p2touch::STICK_DEADZONE) / (1.0 - p2touch::STICK_DEADZONE)).clamp(0.0, 1.0);
+        (self.pressed(Action::Camera), push, self.pressed(Action::Jump) as i32 as f32 - self.pressed(Action::Crouch) as i32 as f32)
+    }
+
+    /// How strong a button's name is drawn, if it is.
+    pub(crate) fn name_strength(&self, a: Action) -> Option<f32> {
+        look_of(self, OverlayPart::Button(a)).map(|l| l.text)
+    }
+
     /// What a finger off every button does: the stick on the left, looking elsewhere.
     fn free_zone(&mut self, p: Vec2) -> Zone {
-        if p.x < self.screen.w * p2touch::STICK_ZONE && self.stick.is_none() {
+        if self.layout.in_stick_zone(p.x, &self.screen) && self.stick.is_none() {
             self.stick = Some(Stick { centre: p, thumb: Vec2::ZERO, marker: p2touch::run_marker(p.y, &self.screen), running: false });
             Zone::Stick
         } else {
@@ -1126,6 +1377,14 @@ impl TouchCtl {
         let slid = p.distance(f.start);
         match f.zone {
             Zone::Button(Action::NextWeapon) if slid > p2touch::WHEEL_OPEN_SLIDE => f.done = true,
+            Zone::Button(Action::Camera) if !f.done => {
+                let did = self.camera.slid(p - f.start);
+                f.done = did != Slid::None || !self.layout.still_on(Action::Camera, p.x, p.y, &self.screen);
+                if did == Slid::Freeze {
+                    self.let_go();
+                    buzz(1);
+                }
+            }
             Zone::Button(a) if a.acts_on_lift() && slid > ICON_SLOP => f.zone = Zone::Look,
             Zone::Button(a) if a.hold_secs().is_some() && !self.layout.still_on(a, p.x, p.y, &self.screen) => f.done = true,
             _ => {}
@@ -1189,7 +1448,7 @@ fn edit_frame(ctl: &mut TouchCtl, touches: &Touches, dt: f32) {
         } else if ctl.drag.is_none() {
             ctl.selected = ctl.layout.hit_any(p.x, p.y, s.w, s.h);
             let again = ctl.tapped.take().filter(|(a, ago)| Some(*a) == ctl.selected && *ago < 0.35);
-            if let Some(((a, _), n)) = again.and_then(|t| Some((t, Layout::standard(&s).button(t.0)?.clone()))) {
+            if let Some(((a, _), n)) = again.and_then(|t| Some((t, ctl.layout.normal(&s).button(t.0)?.clone()))) {
                 if let Some(b) = ctl.layout.button_mut(a) {
                     *b = Button { visible: b.visible, ..n };
                 }
@@ -1209,7 +1468,7 @@ fn edit_frame(ctl: &mut TouchCtl, touches: &Touches, dt: f32) {
         ctl.reset = on.then_some((id, held + dt));
         if on && held + dt >= RESET_SECS {
             // The places and sizes only: LOOK, RUN and the rest stay.
-            ctl.layout.buttons = Layout::standard(&s).buttons;
+            ctl.layout.buttons = ctl.layout.normal(&s).buttons;
             ctl.layout.tidy();
             (ctl.reset, ctl.selected, ctl.drag, ctl.custom) = (None, None, None, false);
             ctl.save_layout();
@@ -1345,7 +1604,7 @@ fn round(centre: Vec2, r: f32, alpha: f32) -> Look {
 fn look_of(ctl: &TouchCtl, part: OverlayPart) -> Option<Look> {
     let s = &ctl.screen;
     if part == OverlayPart::MenuBack {
-        return ctl.menu_back.then(|| Look { size: Vec2::new(84.0, 44.0), ..round(Vec2::new(s.w * 0.075, s.h * 0.10), 22.0, 1.0) });
+        return (ctl.menu_back && !ctl.pad.hides).then(|| Look { size: Vec2::new(84.0, 44.0), ..round(Vec2::new(s.w * 0.075, s.h * 0.10), 22.0, 1.0) });
     }
     if ctl.hidden {
         return None;
@@ -1357,7 +1616,7 @@ fn look_of(ctl: &TouchCtl, part: OverlayPart) -> Option<Look> {
         let l = round(Vec2::new(s.w * 0.5, y + 34.0), 13.0, (left / 0.4).min(1.0));
         return (!ctl.menu).then(|| Look { size, fill: Color::BLACK.with_alpha(0.6 * (left / 0.4).min(1.0)), edge: Color::NONE, ..l });
     }
-    if ctl.menu {
+    if ctl.menu || ctl.pad.hides && part != OverlayPart::SkipHint {
         return None;
     }
     if part == OverlayPart::SkipHint {
@@ -1404,7 +1663,7 @@ fn look_of(ctl: &TouchCtl, part: OverlayPart) -> Option<Look> {
         }),
         OverlayPart::Button(a) => {
             if let Some(i) = Action::TRAY.iter().position(|t| *t == a) {
-                let lit = a == Action::Run && ctl.layout.always_run || a == Action::Fps && ctl.layout.fps || a == Action::Cheats && ctl.layout.cheat;
+                let lit = a == Action::Run && ctl.layout.always_run || a == Action::Fps && ctl.layout.fps || a == Action::Cheats && ctl.layout.cheat || a == Action::Gyro && ctl.layout.gyro != Gyro::Off || a == Action::Swap && ctl.layout.swap;
                 let mut l = round(s.tray(i).into(), p2touch::TOP_R, 1.0);
                 l.hold = ctl.hold_fill(a);
                 // MENU's finger slid onto it, or a finger of its own.
@@ -1413,6 +1672,9 @@ fn look_of(ctl: &TouchCtl, part: OverlayPart) -> Option<Look> {
                     l.edge = GOLD;
                 }
                 return ctl.tray.then(|| if lit { Look { fill: BLUE.with_alpha(0.55), ..l } } else { l });
+            }
+            if ctl.camera.frozen() && !crate::camera::works_frozen(a) {
+                return None;
             }
             let b = ctl.layout.button(a).filter(|b| b.visible || ctl.edit)?;
             let alpha = if ctl.edit { if b.visible { 0.9 } else { 0.35 } } else { strength(ctl.pressed(a)) * b.opacity };
@@ -1445,7 +1707,7 @@ fn font_for(text: &str, d: f32) -> f32 {
     (d * 0.18).clamp(8.0, 16.0).min(d * 0.82 / (0.62 * longest))
 }
 
-fn picture(png: &[u8]) -> Image {
+pub(crate) fn picture(png: &[u8]) -> Image {
     let read = Image::from_buffer(png, bevy::image::ImageType::Extension("png"), bevy::image::CompressedImageFormats::NONE, true, bevy::image::ImageSampler::linear(), bevy::asset::RenderAssetUsages::RENDER_WORLD);
     read.unwrap_or_default()
 }
@@ -1484,7 +1746,7 @@ pub(crate) fn overlay_system(
         }
         spawn_part(&mut commands, OverlayPart::RunMarker, "", faces);
         for a in Action::ALL {
-            spawn_part(&mut commands, OverlayPart::Button(a), a.label(), faces);
+            spawn_part(&mut commands, OverlayPart::Button(a), if a == Action::Camera { "" } else { a.label() }, faces);
         }
         for (i, (t, _)) in ED_BAR.iter().enumerate() {
             spawn_part(&mut commands, OverlayPart::Bar(i), t, faces);
@@ -1545,8 +1807,15 @@ pub(crate) fn overlay_system(
                 text.0 = t;
             }
         }
-        if label.0 == OverlayPart::Button(Action::Fade) {
-            let t = format!("FADE\n{:.0}%", ctl.layout.fade * 100.0);
+        let state = match label.0 {
+            OverlayPart::Button(Action::Fade) => Some(format!("FADE\n{:.0}%", ctl.layout.fade * 100.0)),
+            OverlayPart::Button(Action::Fps) => Some(format!("FPS\n{}", ctl.layout.max_fps)),
+            OverlayPart::SkipHint => Some(crate::pad::skip_hint().to_string()),
+            OverlayPart::Button(Action::Gyro) => Some(format!("GYRO\n{}", ctl.layout.gyro.name().to_uppercase())),
+            OverlayPart::Button(a) => crate::camera::button_name(a, ctl.camera.frozen()).map(String::from),
+            _ => None,
+        };
+        if let Some(t) = state {
             if text.0 != t {
                 text.0 = t;
             }
@@ -1559,6 +1828,7 @@ pub(crate) fn overlay_system(
         let size = bevy::text::FontSize::Px(match label.0 {
             OverlayPart::Toast => 12.0,
             OverlayPart::Stamp => 10.0,
+            OverlayPart::Button(Action::Pause) if ctl.camera.frozen() => 18.0,
             _ => font_for(&text.0, l.size.x),
         });
         if font.font_size != size {
@@ -1701,6 +1971,44 @@ mod tests {
     }
 
     #[test]
+    fn gyro_aims_in_play_and_with_a_finger_that_looks() {
+        let mut r = Rig::new();
+        let (fire, look) = (r.at(Action::Fire), Vec2::new(500.0, 200.0));
+        assert_eq!(r.ctl.gyro(), (false, false, 1.5));
+        r.ctl.layout.gyro = Gyro::Touch;
+        assert_eq!(r.ctl.gyro(), (true, false, 1.5));
+        for p in [fire, look, Vec2::new(150.0, 280.0)] {
+            r.step(&[(1, Started, p)]);
+            assert!(r.ctl.gyro().1, "{p}");
+            r.step(&[(1, Ended, p)]);
+            assert!(!r.ctl.gyro().1);
+        }
+        let save = r.at(Action::QuickSave);
+        r.step(&[(1, Started, save)]);
+        assert!(!r.ctl.gyro().1);
+        r.step(&[(1, Moved, save + Vec2::Y * 90.0)]);
+        r.step(&[(1, Ended, save + Vec2::Y * 90.0)]);
+        r.ctl.layout.gyro = Gyro::Always;
+        assert!(r.ctl.gyro().1);
+        r.ctl.tray = true;
+        assert_eq!(r.ctl.gyro(), (true, false, 1.5));
+        r.ctl.tray = false;
+        r.ctl.edit = true;
+        assert!(!r.ctl.gyro().1);
+        r.ctl.edit = false;
+        r.ctl.in_scene = true;
+        assert!(!r.ctl.gyro().0);
+        r.ctl.in_scene = false;
+        r.menu = true;
+        r.step(&[]);
+        assert!(!r.ctl.gyro().0);
+        r.menu = false;
+        r.step(&[]);
+        r.ctl.travel();
+        assert!(!r.ctl.gyro().0);
+    }
+
+    #[test]
     fn save_needs_a_hold_and_wins_over_load() {
         let mut r = Rig::new();
         let (s, l) = (r.at(Action::QuickSave), r.at(Action::QuickLoad));
@@ -1803,6 +2111,135 @@ mod tests {
     }
 
     #[test]
+    fn cheats_last_row_opens_the_list_of_levels() {
+        let mut r = Rig::new();
+        let (c, f) = (r.at(Action::Cheat), r.at(Action::Fire));
+        r.step(&[(1, Started, c)]);
+        r.step(&[(1, Ended, c)]);
+        let b = r.ctl.cheat_menu.as_ref().unwrap().geo.row(Switch::ALL.len());
+        let p = Vec2::new(b.0 + b.2 * 0.8, b.1 + b.3 * 0.5);
+        r.step(&[(1, Started, p)]);
+        r.step(&[(1, Ended, p)]);
+        assert!(r.ctl.cheat_menu.is_none() && r.ctl.cheat_ask.is_none() && r.ctl.levels.is_open() && r.ctl.holds_game());
+        // Nothing for the game while it is up, nor from the touch beside it that closes it.
+        r.step(&[(1, Started, f)]);
+        r.step(&[(1, Ended, f)]);
+        r.wait(2);
+        assert!(!r.ctl.holds_game() && r.presses.is_empty());
+    }
+
+    #[test]
+    fn continue_takes_its_touches_from_the_menu_and_the_scene() {
+        let mut r = Rig::new();
+        r.ctl.resume.show_for_test(&r.ctl.screen);
+        let p = r.ctl.resume.middle();
+        for menu in [true, false] {
+            (r.menu, r.ctl.can_skip) = (menu, !menu);
+            r.step(&[]);
+            r.step(&[(1, Started, p)]);
+            assert_eq!(r.mouse, None);
+            // Sliding off cancels.
+            r.step(&[(1, Moved, p + Vec2::new(300.0, -100.0))]);
+            r.step(&[(1, Ended, p + Vec2::new(300.0, -100.0))]);
+            assert!(!r.ctl.resume.take_tap());
+            r.step(&[(1, Started, p)]);
+            r.step(&[(1, Ended, p)]);
+            assert!(r.ctl.resume.take_tap());
+            r.wait(5);
+            assert!(r.presses.is_empty() && r.taps == 0 && !r.ctl.skipping());
+        }
+        // The last scene ends in the menu while the finger is down.
+        r.step(&[(1, Started, p)]);
+        (r.menu, r.ctl.can_skip) = (true, false);
+        r.step(&[]);
+        r.step(&[(1, Ended, p)]);
+        assert!(r.ctl.resume.take_tap() && r.presses.is_empty());
+        // Elsewhere the menu gets them.
+        r.step(&[(1, Started, Vec2::new(500.0, 100.0))]);
+        r.step(&[(1, Ended, Vec2::new(500.0, 100.0))]);
+        r.wait(5);
+        assert_eq!(r.taps, 1);
+    }
+
+    #[test]
+    fn camera_taps_holds_and_freezes() {
+        let mut r = Rig::new();
+        let c = r.at(Action::Camera);
+        r.step(&[(1, Started, c)]);
+        r.step(&[(1, Ended, c)]);
+        r.step(&[(1, Started, c)]);
+        r.wait(40);
+        assert!(!r.ctl.holds_game() && r.ctl.flying().0);
+        r.step(&[(1, Ended, c)]);
+        // Down, off the button and on: frozen, and FIRE and the stick let go.
+        let (f, s) = (r.at(Action::Fire), Vec2::new(150.0, 280.0));
+        r.step(&[(2, Started, f), (3, Started, s)]);
+        r.step(&[(3, Moved, s - Vec2::Y * 40.0)]);
+        assert_eq!(r.keys(), "FQW");
+        r.step(&[(1, Started, c)]);
+        for y in [15.0, 34.0, 38.0] {
+            r.step(&[(1, Moved, c + Vec2::Y * y)]);
+        }
+        assert!(!r.ctl.holds_game());
+        r.step(&[(1, Moved, c + Vec2::Y * 45.0)]);
+        assert!(r.ctl.holds_game() && r.keys().is_empty());
+        r.step(&[(1, Ended, c), (2, Ended, f), (3, Ended, s)]);
+        // The stick and JUMP fly; what isn't shown only looks.
+        r.step(&[(2, Started, r.at(Action::Kick)), (3, Started, s)]);
+        r.step(&[(3, Moved, s - Vec2::Y * 60.0), (4, Started, r.at(Action::Jump))]);
+        assert!(r.ctl.flying().1.distance(Vec2::Y) < 0.01 && r.ctl.flying().2 == 1.0);
+        assert!(r.keys().is_empty() && r.presses.concat() == "FQW", "the Dude does nothing");
+        r.step(&[(2, Ended, f), (3, Ended, s), (4, Ended, f)]);
+        r.look = Vec2::ZERO;
+        // The X, held or tapped: no tray, no menu.
+        let x = r.at(Action::Pause);
+        r.presses.clear();
+        r.step(&[(1, Started, x)]);
+        r.wait(40);
+        assert!(!r.ctl.tray && r.ctl.camera.frozen() && r.ctl.hold_fill(Action::Pause) == 0.0);
+        r.step(&[(1, Ended, x)]);
+        r.wait(3);
+        assert!(!r.ctl.holds_game() && r.presses.is_empty() && r.execs.is_empty());
+        // Sliding down again goes back as well, and a drag still going then doesn't turn the Dude.
+        let d = c + Vec2::Y * 60.0;
+        r.step(&[(1, Started, c)]);
+        r.step(&[(1, Moved, d)]);
+        r.step(&[(1, Ended, d)]);
+        assert!(r.ctl.camera.frozen());
+        let free = Vec2::new(500.0, 200.0);
+        r.step(&[(1, Started, c), (2, Started, free)]);
+        r.look = Vec2::ZERO;
+        r.step(&[(1, Moved, d), (2, Moved, free + Vec2::X * 30.0)]);
+        assert!(!r.ctl.camera.frozen() && r.look == Vec2::ZERO);
+        r.step(&[(2, Moved, free + Vec2::X * 60.0)]);
+        assert_eq!(r.look, Vec2::ZERO);
+        r.step(&[(1, Ended, d), (2, Ended, free)]);
+        // A flick within a frame does too, and leaving the app ends it.
+        r.step(&[(1, Started, c)]);
+        r.step(&[(1, Moved, d), (1, Ended, d)]);
+        assert!(r.ctl.camera.frozen());
+        r.ctl.leaving = true;
+        r.step(&[]);
+        assert!(!r.ctl.holds_game() && r.keys() == "Escape");
+        r.wait(2);
+        for end in 0..3 {
+            r.step(&[(1, Started, c)]);
+            r.step(&[(1, Moved, d)]);
+            r.step(&[(1, Ended, d)]);
+            assert!(r.ctl.camera.frozen());
+            match end {
+                0 => r.menu = true,
+                1 => r.ctl.in_scene = true,
+                _ => r.ctl.travel(),
+            }
+            r.step(&[]);
+            assert!(!r.ctl.camera.frozen(), "{end}");
+            (r.menu, r.ctl.in_scene) = (false, false);
+            r.step(&[]);
+        }
+    }
+
+    #[test]
     fn hiding_cheat_turns_everything_off() {
         let mut r = Rig::new();
         r.ctl.use_tray(Action::Cheats);
@@ -1858,10 +2295,10 @@ mod tests {
         r.ctl.edit = true;
         let from = r.at(Action::Map);
         r.step(&[(1, Started, from)]);
-        r.step(&[(1, Moved, from + Vec2::X * 20.0)]);
+        r.step(&[(1, Moved, from + Vec2::Y * 70.0)]);
         r.wait(30);
-        assert!(r.at(Action::Map).distance(from + Vec2::X * 20.0) < 1.0);
-        r.step(&[(1, Ended, from + Vec2::X * 20.0)]);
+        assert!(r.at(Action::Map).distance(from + Vec2::Y * 70.0) < 1.0);
+        r.step(&[(1, Ended, from + Vec2::Y * 70.0)]);
         let bar = |r: &Rig, i: usize| bar_pos(i, &r.ctl.screen);
         // RESET: a tap does nothing.
         r.step(&[(1, Started, bar(&r, 2))]);
@@ -1884,6 +2321,37 @@ mod tests {
     }
 
     #[test]
+    fn keys_opens_a_command_line_that_takes_every_touch() {
+        let mut r = Rig::new();
+        let f = r.at(Action::Fire);
+        r.step(&[(1, Started, f)]);
+        assert_eq!(r.keys(), "F");
+        r.ctl.use_tray(Action::Keys);
+        assert!(std::mem::take(&mut r.ctl.want_keys));
+        for close in 0..3 {
+            r.ctl.keys.open_line();
+            r.step(&[]);
+            assert!(r.keys().is_empty() && r.ctl.holds_game());
+            r.step(&[(2, Started, f)]);
+            r.wait(3);
+            assert_eq!((r.keys().as_str(), r.look), ("", Vec2::ZERO));
+            r.step(&[(2, Ended, f)]);
+            match close {
+                0 => r.menu = true,
+                1 => r.ctl.leaving = true,
+                _ => r.ctl.travel(),
+            }
+            r.step(&[]);
+            r.menu = false;
+            r.wait(2);
+            assert!(!r.ctl.holds_game() && r.keys().is_empty(), "way {close}");
+        }
+        r.step(&[(1, Ended, f)]);
+        r.step(&[(3, Started, f)]);
+        assert_eq!(r.keys(), "F");
+    }
+
+    #[test]
     fn travel_lets_go_of_the_mouse() {
         let mut r = Rig::new();
         r.menu = true;
@@ -1896,6 +2364,26 @@ mod tests {
         r.menu = false;
         r.wait(2);
         assert!(r.down.is_empty());
+    }
+
+    #[test]
+    fn a_touch_brings_hidden_controls_back() {
+        let mut r = Rig::new();
+        let p = r.at(Action::Fire);
+        r.ctl.pad.hides = true;
+        r.step(&[(1, Started, p)]);
+        assert!(!r.ctl.pad.hides && r.presses.is_empty(), "it couldn't see FIRE");
+        r.step(&[(1, Ended, p)]);
+        r.step(&[(1, Started, p)]);
+        assert_eq!(r.presses.len(), 1);
+        // A scene's hint is seen: that tap skips it.
+        let mut r = Rig::new();
+        r.ctl.can_skip = true;
+        r.step(&[]);
+        r.ctl.pad.hides = true;
+        r.step(&[(1, Started, p)]);
+        r.step(&[(1, Ended, p)]);
+        assert_eq!(r.ctl.skip_key(0.01), Some(true));
     }
 
     #[test]
