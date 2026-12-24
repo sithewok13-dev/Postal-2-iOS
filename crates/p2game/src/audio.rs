@@ -141,6 +141,21 @@ pub fn install_with_device(game_dir: PathBuf) -> Rc<Audio> {
     }
 }
 
+/// Opens the output again around the same engine, so everything playing carries on: iOS stops the
+/// stream for good on a call, Siri or a media server restart. Main thread, like [`install_with_device`].
+#[cfg(feature = "window")]
+pub fn reopen_device() {
+    let Some(a) = audio() else { return };
+    shutdown_device();
+    match p2sound::device::AudioOutput::reopen(a.engine.clone()) {
+        Ok(out) => {
+            OUTPUT.with(|o| *o.borrow_mut() = Some(out));
+            println!("audio: output device reopened");
+        }
+        Err(e) => eprintln!("audio: {e}; still silent"),
+    }
+}
+
 /// Closes the OS output stream. Call before the process exits: a cpal stream dropped during
 /// thread-local teardown joins its (already terminated) audio thread and aborts the process.
 #[cfg(feature = "window")]
@@ -182,6 +197,20 @@ impl Audio {
     pub fn load(&self, lib: &upkg::library::Library, path: &str) -> Option<p2sound::Resolved> {
         let obj = crate::host::resolve_path(lib, path, None)?;
         self.cache.borrow_mut().resolve(lib, &obj)
+    }
+
+    /// Plays a sound from nowhere in the world, at the player's sound volume.
+    pub fn play_flat(&self, sound: &Arc<SoundData>) -> Option<u64> {
+        let p = PlayParams { slot: SoundSlot::Interface, attenuate: false, max_priority: true, ..Default::default() };
+        self.with(|e| e.play_sound(None, sound, p))
+    }
+
+    /// Lets one sound run on through a pause. False once it has ended.
+    pub fn keep_playing(&self, voice: u64) -> bool {
+        self.with(|e| {
+            e.set_voice_paused(voice, false);
+            e.is_playing(voice)
+        })
     }
 
     fn frame(&self, vm: &mut Vm) {

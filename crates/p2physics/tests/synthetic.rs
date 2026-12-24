@@ -359,3 +359,25 @@ fn resting_bodies_and_idle_pawns_sleep_and_wake() {
     w.set_location(p, Vec3::new(0.0, 300.0, 74.0));
     assert!(!w.get(p).unwrap().sleeping, "relink wakes");
 }
+
+#[test]
+fn held_actors_stand_still_and_go_on_as_before() {
+    let mut w = PhysWorld::new(level());
+    let p = pawn(&mut w, Vec3::new(0.0, 0.0, 100.0), false);
+    w.get_mut(p).unwrap().acceleration = Vec3::X * 2048.0;
+    run(&mut w, 0.5);
+    let (at, v) = (w.get(p).unwrap().location, w.get(p).unwrap().velocity);
+    assert!(v.x > 100.0);
+    w.held.insert(p);
+    run(&mut w, 1.0);
+    assert_eq!((w.get(p).unwrap().location, w.get(p).unwrap().velocity), (at, v));
+    w.held.clear();
+    run(&mut w, 0.1);
+    assert!(w.get(p).unwrap().location.x > at.x);
+    // Held in the air, it still comes down.
+    let q = w.add(Actor::pawn("Pawn", Vec3::new(-300.0, 0.0, 300.0), 28.0, 72.0, PawnInfo::default()));
+    w.get_mut(q).unwrap().physics = Physics::Falling;
+    w.held.insert(q);
+    run(&mut w, 3.0);
+    assert_eq!(w.get(q).unwrap().physics, Physics::Walking);
+}

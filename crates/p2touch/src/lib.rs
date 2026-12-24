@@ -10,10 +10,12 @@
 //! look   <sensitivity>
 //! run    <always run 0|1>
 //! fps    <frame rate shown 0|1>
+//! cheat  <CHEAT shown 0|1>
+//! fade   <strength of all the controls, 0.2 to 1>
 //! button <action> <x> <y> <size> <opacity> <visible 0|1>
 //! ```
 //! `x`/`y` are the centre (0..1 of the width/height), `size` the diameter as a fraction of the
-//! screen's short side, `opacity` 0 to 1.
+//! screen's short side, `opacity` 0 to 1. The button lines are there once EDIT was used.
 
 use std::fmt::Write as _;
 
@@ -36,6 +38,9 @@ pub const TOUCH_SLOP: f32 = 6.0;
 /// Untouched buttons are this strong.
 pub const IDLE_ALPHA: f32 = 0.65;
 pub const TOP_R: f32 = 22.0;
+/// The game's icons in the top row, which have no round of their own, and how far apart they are.
+const ICON_R: f32 = 24.0;
+const ICON_STEP: f32 = 56.0;
 const TOP_STEP: f32 = 50.0;
 const MARGIN: f32 = 8.0;
 const FIRE_R: f32 = 42.0;
@@ -78,11 +83,15 @@ pub enum Action {
     Look,
     Fps,
     Edit,
+    Fade,
+    /// The tray's switch: CHEAT shown or not.
     Cheats,
+    /// CHEAT itself.
+    Cheat,
 }
 
 impl Action {
-    pub const ALL: [Action; 23] = [
+    pub const ALL: [Action; 25] = [
         Action::Fire,
         Action::AltFire,
         Action::Reload,
@@ -105,11 +114,13 @@ impl Action {
         Action::Look,
         Action::Fps,
         Action::Edit,
+        Action::Fade,
         Action::Cheats,
+        Action::Cheat,
     ];
 
     /// MENU's tray, left to right (the last one is under MENU).
-    pub const TRAY: [Action; 5] = [Action::Cheats, Action::Edit, Action::Fps, Action::Look, Action::Run];
+    pub const TRAY: [Action; 6] = [Action::Cheats, Action::Edit, Action::Fade, Action::Fps, Action::Look, Action::Run];
 
     /// The buttons that are the game's own icons (weapon, item, health), top to bottom.
     pub const ICONS: [Action; 3] = [Action::NextWeapon, Action::UseItem, Action::QuickHealth];
@@ -146,7 +157,9 @@ impl Action {
             Action::Look => "look",
             Action::Fps => "fps",
             Action::Edit => "edit",
+            Action::Fade => "fade",
             Action::Cheats => "cheats",
+            Action::Cheat => "cheat",
         }
     }
 
@@ -175,7 +188,8 @@ impl Action {
             Action::Look => "LOOK",
             Action::Fps => "FPS",
             Action::Edit => "EDIT",
-            Action::Cheats => "CHEAT",
+            Action::Fade => "FADE",
+            Action::Cheats | Action::Cheat => "CHEAT",
         }
     }
 
@@ -189,7 +203,7 @@ impl Action {
             Action::Jump => &["Jump"],
             Action::Crouch => &["Duck"],
             Action::Use => &["Use"],
-            Action::Pause | Action::Cheats | Action::Edit | Action::Fps | Action::Run | Action::Look => &[],
+            Action::Pause | Action::Cheats | Action::Cheat | Action::Edit | Action::Fade | Action::Fps | Action::Run | Action::Look => &[],
             Action::Holster => &["ToggleToHands", "SwitchToHands"],
             Action::Kick => &["DoKick", "Kick"],
             Action::NextWeapon => &["NextWeapon"],
@@ -214,12 +228,18 @@ impl Action {
         matches!(self, Action::Fire | Action::AltFire | Action::Crouch | Action::Jump | Action::Kick | Action::Reload | Action::Zipper)
     }
 
+    /// Acts when the finger lifts, so a drag that starts on it can look round instead.
+    pub fn acts_on_lift(self) -> bool {
+        Action::ICONS.contains(&self) || self == Action::Map
+    }
+
     /// Seconds to hold it for its second use: the weapon and item icons (`held`), SAVE and LOAD's quick save and load (a tap opens the
-    /// game's own page), and MENU's tray.
+    /// game's own page), MENU's tray, LOOK's normal speed and the main cheat.
     pub fn hold_secs(self) -> Option<f32> {
         match self {
             Action::QuickSave | Action::QuickLoad | Action::NextWeapon | Action::UseItem => Some(0.3),
-            Action::Pause => Some(0.45),
+            Action::Pause | Action::Look => Some(0.45),
+            Action::Cheat => Some(0.5),
             _ => None,
         }
     }
@@ -259,7 +279,7 @@ impl Screen {
 
     /// Height of the top row's centre.
     pub fn top_row(&self) -> f32 {
-        self.top + MARGIN + TOP_R
+        self.top + MARGIN + ICON_R
     }
 
     /// Left edge of the column of icons the game draws at the right (weapon, item, health): at
@@ -268,22 +288,45 @@ impl Screen {
         (self.w * 0.783).min(self.w * 0.5 + self.h * 2.0 / 3.0 - 27.0)
     }
 
-    /// Centre and radius of the ring round one of the icons the game draws (`Action::ICONS`), as
-    /// measured on a 956 x 440 screen; they grow with the height.
-    pub fn icon(&self, a: Action) -> Option<(f32, f32, f32)> {
-        let i = Action::ICONS.iter().position(|i| *i == a)?;
+    /// Where the game draws its `i`-th icon (`Action::ICONS`): centre and radius, as measured on a
+    /// 956 x 440 screen; they grow with the height.
+    fn game_icon(&self, i: usize) -> (f32, f32, f32) {
         let k = self.h / 440.0;
-        Some((self.icons_left() + 30.0 * k, [55.0, 117.0, 188.0][i] * k, 28.0 * k))
+        (self.icons_left() + 30.0 * k, [55.0, 117.0, 188.0][i] * k, 28.0 * k)
     }
 
-    /// Whether the button is still round its icon, which then says what it is.
-    pub fn on_icon(&self, b: &Button) -> bool {
-        self.icon(b.action).is_some_and(|(x, y, r)| (b.x * self.w - x).hypot(b.y * self.h - y) < r * 0.5)
+    /// Which of its icons something the game drew in this box belongs to: the icon, the blood
+    /// behind it or the number under it.
+    pub fn icon_of(&self, (x, y, w, h): (f32, f32, f32, f32)) -> Option<usize> {
+        let k = self.h / 440.0;
+        let (cx, cy) = (x + w * 0.5, y + h * 0.5);
+        let near = (cx - self.game_icon(0).0).abs() <= 40.0 * k && w <= 100.0 * k && h <= 100.0 * k;
+        let i = [24.0, 101.0, 168.0, 245.0].iter().rposition(|top| cy >= top * k)?;
+        if !near || w <= 0.0 || h <= 0.0 || i > 2 {
+            return None;
+        }
+        // Something small is its number, 31 below its middle, or not the icon's at all.
+        (!self.is_small(h) || (cy - self.game_icon(i).1 - 31.0 * k).abs() <= 10.0 * k).then_some(i)
     }
 
-    /// Bottom of the top row's buttons: the game's text at the top goes under it.
+    /// Whether something of this height can be a letter of a line of text.
+    fn is_small(&self, h: f32) -> bool {
+        h < 22.0 * self.h / 440.0
+    }
+
+    /// `icon_of` for everything drawn. A line of text that runs through the icons isn't theirs.
+    pub fn icons_of(&self, boxes: &[(f32, f32, f32, f32)]) -> Vec<Option<usize>> {
+        let k = self.h / 440.0;
+        let icons: Vec<_> = boxes.iter().map(|b| self.icon_of(*b)).collect();
+        let line = |b: &(f32, f32, f32, f32)| {
+            boxes.iter().zip(&icons).any(|(o, i)| i.is_none() && self.is_small(o.3) && (o.1 + o.3 * 0.5 - b.1 - b.3 * 0.5).abs() <= 4.0 * k && (o.0 - b.0).abs() <= 100.0 * k)
+        };
+        boxes.iter().zip(&icons).map(|(b, i)| i.filter(|_| !self.is_small(b.3) || !line(b))).collect()
+    }
+
+    /// Bottom of the top row, the icons' numbers included: the game's text at the top goes under it.
     pub fn row_bottom(&self) -> f32 {
-        self.top_row() + TOP_R + GAP
+        self.top + MARGIN + ICON_R * 2.45 + GAP
     }
 
     /// Centre of the `i`-th button of MENU's tray (radius `TOP_R`).
@@ -330,6 +373,17 @@ pub struct Button {
     pub visible: bool,
 }
 
+impl Button {
+    /// For one of the game's icons: how to move what the game drew of it here. A point p goes to
+    /// `scale` * p + (dx, dy).
+    pub fn icon_move(&self, s: &Screen) -> Option<(f32, f32, f32)> {
+        let i = Action::ICONS.iter().position(|a| *a == self.action)?;
+        let (x, y, r) = s.game_icon(i);
+        let k = self.size * s.min_side() * 0.5 / r;
+        Some((k, self.x * s.w - x * k, self.y * s.h - y * k))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Layout {
     /// Multiplies the look drag.
@@ -338,6 +392,10 @@ pub struct Layout {
     pub always_run: bool,
     /// The frame rate is shown.
     pub fps: bool,
+    /// CHEAT is shown.
+    pub cheat: bool,
+    /// How strong all the controls are drawn.
+    pub fade: f32,
     pub buttons: Vec<Button>,
 }
 
@@ -353,9 +411,9 @@ impl Default for Layout {
 }
 
 /// First line of the file. Files of another version are ignored (their layout was a different one),
-/// but for the settings of v5 and v6, which are the same.
-pub const LAYOUT_HEADER: &str = "# Postal 2 touch layout v7";
-const OLD_HEADERS: [&str; 2] = ["# Postal 2 touch layout v5", "# Postal 2 touch layout v6"];
+/// but for the settings of v5 to v7, which are the same.
+pub const LAYOUT_HEADER: &str = "# Postal 2 touch layout v8";
+const OLD_HEADERS: [&str; 3] = ["# Postal 2 touch layout v5", "# Postal 2 touch layout v6", "# Postal 2 touch layout v7"];
 
 impl Layout {
     /// The normal layout on this screen.
@@ -370,9 +428,9 @@ impl Layout {
             (Action::Crouch, arc(180.0, ARC_R), ARC_BUTTON_R),
             (Action::Kick, arc(135.0, ARC_R), ARC_BUTTON_R),
             (Action::Jump, arc(90.0, ARC_R), ARC_BUTTON_R),
-            // (not above KICK: the game's own weapon, item and health icons are there)
             (Action::AltFire, arc(180.0, OUTER_ARC_R), OUTER_BUTTON_R),
             (Action::Zipper, arc(158.0, OUTER_ARC_R), OUTER_BUTTON_R),
+            (Action::Holster, arc(136.0, OUTER_ARC_R), OUTER_BUTTON_R),
         ];
         // The whole cluster as far right as it goes: FIRE near the edge, but nothing level with
         // the Dynamic Island outside the safe area.
@@ -386,16 +444,17 @@ impl Layout {
             c.0 += dx.max(0.0);
         }
         let row = s.top_row();
-        let from_left = |i: f32| (left + TOP_R + i * TOP_STEP, row);
         let mid = s.w * 0.5;
-        // SAVE and LOAD left of the game's icon column, MENU right of it.
-        let icons = s.icons_left() - GAP - TOP_R;
+        // From the right: MENU, LOAD, SAVE, then the game's icons (heart, item, weapon). MAP is on
+        // the left, CHEAT in the middle.
+        let from_right = |i: f32| (right - TOP_R - i * TOP_STEP, row);
+        let icon = |i: usize| (from_right(2.0).0 - ICON_STEP * (3 - i) as f32, s.top + MARGIN + ICON_R);
         let top = [
-            (Action::Map, from_left(0.0), true),
-            (Action::Holster, from_left(1.0), true),
-            (Action::QuickSave, (icons - TOP_STEP, row), true),
-            (Action::QuickLoad, (icons, row), true),
-            (Action::Pause, (right - TOP_R, row), true),
+            (Action::Map, (left + TOP_R, row), true),
+            
+            (Action::QuickSave, from_right(2.0), true),
+            (Action::QuickLoad, from_right(1.0), true),
+            (Action::Pause, from_right(0.0), true),
             // Not needed in Postal 2 as shipped; the editor can show them.
             (Action::Reload, (mid - 25.0, bottom - TOP_R), false),
             (Action::Use, (mid + 25.0, bottom - TOP_R), false),
@@ -412,14 +471,10 @@ impl Layout {
             visible,
         };
         let mut buttons: Vec<Button> = cluster.iter().map(|&(a, c, r)| button(a, c, r, true)).collect();
-        // The icons can't move, so on a small screen their rings shrink to stay off the cluster.
-        buttons.extend(Action::ICONS.iter().filter_map(|&a| {
-            let (x, y, r) = s.icon(a)?;
-            let room = cluster.iter().map(|(_, c, cr)| (c.0 - x).hypot(c.1 - y) - cr - GAP - 0.1).fold(r, f32::min);
-            Some(button(a, (x, y), room, true))
-        }));
+        buttons.extend(Action::ICONS.iter().enumerate().map(|(i, &a)| button(a, icon(i), ICON_R, true)));
+        buttons.push(button(Action::Cheat, (mid.min(icon(0).0 - ICON_STEP), icon(0).1), ICON_R, true));
         buttons.extend(top.iter().map(|&(a, c, v)| button(a, c, TOP_R, v)));
-        Layout { look_sensitivity: 1.0, always_run: false, fps: false, buttons }
+        Layout { look_sensitivity: 1.0, always_run: false, fps: false, cheat: true, fade: 1.0, buttons }
     }
 
     pub fn button(&self, action: Action) -> Option<&Button> {
@@ -428,12 +483,6 @@ impl Layout {
 
     pub fn button_mut(&mut self, action: Action) -> Option<&mut Button> {
         self.buttons.iter_mut().find(|b| b.action == action)
-    }
-
-    pub fn scale_button(&mut self, action: Action, factor: f32) {
-        if let Some(b) = self.button_mut(action) {
-            b.size = (b.size * factor).clamp(0.04, 0.5);
-        }
     }
 
     pub fn set_position(&mut self, action: Action, x: f32, y: f32) {
@@ -453,6 +502,42 @@ impl Layout {
     pub fn next_look(&mut self) {
         let now = self.look_sensitivity;
         self.look_sensitivity = LOOK_STEPS.iter().copied().find(|s| *s > now + 0.01).unwrap_or(LOOK_STEPS[0]);
+    }
+
+    /// The next FADE step: a fifth weaker, round to full strength.
+    pub fn next_fade(&mut self) {
+        self.fade = if self.fade < 0.3 { 1.0 } else { ((self.fade - 0.2) * 5.0).round() / 5.0 };
+    }
+
+    /// What the settings say about single buttons; MENU always shows: it is the way back here.
+    pub fn tidy(&mut self) {
+        let cheat = self.cheat;
+        self.set_visible(Action::Cheat, cheat);
+        self.set_visible(Action::Pause, true);
+    }
+
+    /// Makes a button (None: every visible one) a step of 10 % of its normal size larger or smaller,
+    /// from 70 to 160 %. Returns the size it has now, in percent.
+    pub fn resize(&mut self, action: Option<Action>, up: bool, s: &Screen) -> i32 {
+        let normal = Layout::standard(s);
+        let of = |b: &Button| normal.button(b.action).map_or(1.0, |n| b.size / n.size);
+        let from = match action {
+            Some(a) => self.button(a).map(of),
+            None => self.buttons.iter().filter(|b| b.visible).map(of).reduce(if up { f32::max } else { f32::min }),
+        };
+        let to = ((from.unwrap_or(1.0) * 10.0).round() + if up { 1.0 } else { -1.0 }).clamp(7.0, 16.0) / 10.0;
+        for b in self.buttons.iter_mut().filter(|b| action.map_or(b.visible, |a| a == b.action)) {
+            if let Some(n) = normal.button(b.action) {
+                b.size = n.size * to;
+            }
+        }
+        (to * 100.0).round() as i32
+    }
+
+    /// Whether a finger that went down on a button is still on it: a little further out than it
+    /// takes to land there.
+    pub fn still_on(&self, action: Action, px: f32, py: f32, s: &Screen) -> bool {
+        self.button(action).is_some_and(|b| (px - b.x * s.w).hypot(py - b.y * s.h) <= b.size * s.min_side() * 0.5 + 2.0 * TOUCH_SLOP)
     }
 
     /// Visible button under a touch (points); the nearest one if several.
@@ -499,12 +584,15 @@ impl Layout {
         }
     }
 
-    pub fn to_text(&self) -> String {
+    /// The file's text, with the buttons once their layout was changed.
+    pub fn to_text(&self, buttons: bool) -> String {
         let mut out = format!("{LAYOUT_HEADER}\n");
         let _ = writeln!(out, "look {:.3}", self.look_sensitivity);
         let _ = writeln!(out, "run {}", self.always_run as u8);
         let _ = writeln!(out, "fps {}", self.fps as u8);
-        for b in &self.buttons {
+        let _ = writeln!(out, "cheat {}", self.cheat as u8);
+        let _ = writeln!(out, "fade {:.2}", self.fade);
+        for b in self.buttons.iter().filter(|_| buttons) {
             let _ = writeln!(out, "button {} {:.4} {:.4} {:.4} {:.2} {}", b.action.name(), b.x, b.y, b.size, b.opacity, b.visible as u8);
         }
         out
@@ -518,48 +606,94 @@ impl Layout {
         OLD_HEADERS.iter().any(|h| text.starts_with(h)).then(|| text.lines().filter(|l| !l.trim_start().starts_with("button")).collect::<Vec<_>>().join("\n"))
     }
 
-    /// Reads the file over `base`: what it doesn't name stays as there. A bad line is an error with
-    /// its line number.
-    pub fn from_text(text: &str, base: Layout) -> Result<Layout, String> {
+    /// Reads the file over `base`: what it doesn't name stays as there. A bad line is left out, and
+    /// comes back with its number.
+    pub fn from_text(text: &str, base: Layout) -> (Layout, Vec<String>) {
         let mut layout = base;
+        let mut bad = Vec::new();
         for (n, raw) in text.lines().enumerate() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            let at = |msg: &str| format!("line {}: {}", n + 1, msg);
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            let num = |i: usize| -> Result<f32, String> {
-                let v = parts.get(i).ok_or_else(|| at("missing value"))?.parse::<f32>().map_err(|_| at("not a number"))?;
-                if v.is_finite() { Ok(v) } else { Err(at("not a number")) }
-            };
-            let flag = |i: usize| -> Result<bool, String> {
-                match parts.get(i).copied() {
-                    Some("1") => Ok(true),
-                    Some("0") => Ok(false),
-                    _ => Err(at("expected 0 or 1")),
-                }
-            };
-            match parts[0] {
-                "look" => layout.look_sensitivity = num(1)?.clamp(0.1, 5.0),
-                "run" => layout.always_run = flag(1)?,
-                "fps" => layout.fps = flag(1)?,
-                "button" => {
-                    let action = parts.get(1).and_then(|p| Action::parse(p)).ok_or_else(|| at("unknown action"))?;
-                    let existing = layout.button_mut(action).ok_or_else(|| at("not a button that moves"))?;
-                    *existing = Button {
-                        action,
-                        x: clamp01(num(2)?),
-                        y: clamp01(num(3)?),
-                        size: num(4)?.clamp(0.04, 0.5),
-                        opacity: num(5)?.clamp(0.2, 1.0),
-                        visible: flag(6)?,
-                    };
-                }
-                _ => return Err(at("unknown entry")),
+            if let Err(e) = layout.read_line(line) {
+                bad.push(format!("line {}: {e}", n + 1));
             }
         }
-        Ok(layout)
+        layout.tidy();
+        (layout, bad)
+    }
+
+    fn read_line(&mut self, line: &str) -> Result<(), &'static str> {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        let num = |i: usize| -> Result<f32, &'static str> {
+            let v = parts.get(i).ok_or("missing value")?.parse::<f32>().map_err(|_| "not a number")?;
+            if v.is_finite() { Ok(v) } else { Err("not a number") }
+        };
+        let flag = |i: usize| match parts.get(i).copied() {
+            Some("1") => Ok(true),
+            Some("0") => Ok(false),
+            _ => Err("expected 0 or 1"),
+        };
+        match parts[0] {
+            "look" => self.look_sensitivity = num(1)?.clamp(0.1, 5.0),
+            "run" => self.always_run = flag(1)?,
+            "fps" => self.fps = flag(1)?,
+            "cheat" => self.cheat = flag(1)?,
+            "fade" => self.fade = num(1)?.clamp(0.2, 1.0),
+            "button" => {
+                let action = parts.get(1).and_then(|p| Action::parse(p)).ok_or("unknown action")?;
+                let new = Button { action, x: clamp01(num(2)?), y: clamp01(num(3)?), size: num(4)?.clamp(0.04, 0.5), opacity: num(5)?.clamp(0.2, 1.0), visible: flag(6)? };
+                *self.button_mut(action).ok_or("not a button that moves")? = new;
+            }
+            _ => return Err("unknown entry"),
+        }
+        Ok(())
+    }
+}
+
+// --- The cheat menu ----------------------------------------------------------------------------
+
+/// CHEAT's menu: a panel under the button, its switches in two columns.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CheatMenu {
+    /// Left, top, width, height.
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub rows: usize,
+}
+
+impl CheatMenu {
+    pub const TITLE: f32 = 32.0;
+    pub const ROW: f32 = 46.0;
+    const PAD: f32 = 8.0;
+
+    pub fn new(rows: usize, button: Option<&Button>, s: &Screen) -> CheatMenu {
+        let (l, r) = (s.left + MARGIN, s.w - s.right - MARGIN);
+        let w = 460.0f32.min(r - l);
+        let h = CheatMenu::TITLE + rows.div_ceil(2) as f32 * CheatMenu::ROW + CheatMenu::PAD;
+        let (bx, bottom) = button.map_or((s.w * 0.5, s.row_bottom()), |b| (b.x * s.w, b.y * s.h + b.size * s.min_side() * 0.5));
+        let lowest = (s.h - s.bottom - MARGIN - h).max(s.top + MARGIN);
+        CheatMenu { x: (bx - w * 0.5).clamp(l, r - w), y: (bottom + 8.0).min(lowest), w, h, rows }
+    }
+
+    /// Row `i`'s box: left, top, width, height.
+    pub fn row(&self, i: usize) -> (f32, f32, f32, f32) {
+        let w = (self.w - 3.0 * CheatMenu::PAD) * 0.5;
+        (self.x + CheatMenu::PAD + (i % 2) as f32 * (w + CheatMenu::PAD), self.y + CheatMenu::TITLE + (i / 2) as f32 * CheatMenu::ROW, w, CheatMenu::ROW - 6.0)
+    }
+
+    pub fn covers(&self, x: f32, y: f32) -> bool {
+        (self.x..=self.x + self.w).contains(&x) && (self.y..=self.y + self.h).contains(&y)
+    }
+
+    pub fn row_at(&self, x: f32, y: f32) -> Option<usize> {
+        (0..self.rows).find(|&i| {
+            let r = self.row(i);
+            (r.0 - 4.0..=r.0 + r.2 + 4.0).contains(&x) && (r.1 - 3.0..r.1 + r.3 + 3.0).contains(&y)
+        })
     }
 }
 
@@ -772,9 +906,12 @@ mod tests {
         let mut l = Layout::default();
         l.always_run = true;
         l.next_look();
+        l.next_fade();
         l.set_position(Action::Fire, 0.5, 0.25);
         l.set_visible(Action::Zipper, false);
-        let r = Layout::from_text(&l.to_text(), Layout::default()).expect("parse");
+        let r = Layout::from_text(&l.to_text(true), Layout::default()).0;
+        assert_eq!(r.fade, 0.8);
+        assert_eq!(Layout::from_text(&l.to_text(false), Layout::default()).0.buttons, Layout::default().buttons);
         assert!(r.always_run && r.look_sensitivity == 1.25);
         let f = r.button(Action::Fire).unwrap();
         assert!((f.x - 0.5).abs() < 1e-3 && (f.y - 0.25).abs() < 1e-3);
@@ -782,10 +919,54 @@ mod tests {
     }
 
     #[test]
-    fn bad_line_reports_line_number() {
-        let err = Layout::from_text("button fire 0.5 0.5 0.1 0.5 1\nbutton nope 0 0 0.1 1 1", Layout::default()).unwrap_err();
-        assert!(err.contains("line 2"), "{err}");
-        assert!(Layout::from_text("look NaN", Layout::default()).is_err());
+    fn bad_lines_are_left_out() {
+        let text = "button fire 0.5 0.5 0.1 0.5 1\nbutton nope 0 0 0.1 1 1\nbutton pause 0.9 0.1 0.1 1 0\ncheat 0\nlook NaN\nbutton jump 0.3";
+        let (l, bad) = Layout::from_text(text, Layout::default());
+        assert_eq!(bad.iter().map(|b| &b[..6]).collect::<Vec<_>>(), ["line 2", "line 5", "line 6"], "{bad:?}");
+        assert!(l.button(Action::Fire).unwrap().x == 0.5 && l.look_sensitivity == 1.0);
+        assert!(l.button(Action::Pause).unwrap().visible, "MENU can't go");
+        assert!(!l.button(Action::Cheat).unwrap().visible);
+    }
+
+    #[test]
+    fn resizing_steps_by_the_normal_size() {
+        let s = screens()[3];
+        let mut l = Layout::standard(&s);
+        assert_eq!(l.resize(Some(Action::Fire), true, &s), 110);
+        assert_eq!(l.resize(None, true, &s), 120);
+        assert!((l.button(Action::Jump).unwrap().size / Layout::standard(&s).button(Action::Jump).unwrap().size - 1.2).abs() < 0.01);
+        for _ in 0..20 {
+            l.resize(None, false, &s);
+        }
+        assert_eq!(l.resize(None, false, &s), 70);
+    }
+
+    #[test]
+    fn text_through_the_icons_is_not_theirs() {
+        let s = screens()[3];
+        let (x, y, _) = s.game_icon(0);
+        let k = s.h / 440.0;
+        let icon = (x - 28.0 * k, y - 28.0 * k, 56.0 * k, 56.0 * k);
+        let digit = |i: f32| (x + (i * 9.0 - 9.0) * k, y + 24.0 * k, 9.0 * k, 14.0 * k);
+        assert_eq!(s.icons_of(&[icon, digit(0.0), digit(1.0)]), [Some(0); 3]);
+        for row in [y + 24.0 * k, y - 20.0 * k] {
+            let line: Vec<_> = (0..40).map(|i| (x + (i as f32 * 9.0 - 300.0) * k, row, 9.0 * k, 14.0 * k)).collect();
+            assert!(s.icons_of(&line).iter().all(|i| i.is_none()), "{row}");
+        }
+    }
+
+    #[test]
+    fn the_cheat_menu_is_on_the_screen() {
+        for s in screens() {
+            let l = Layout::standard(&s);
+            let m = CheatMenu::new(6, l.button(Action::Cheat), &s);
+            assert!(m.x >= s.left && m.x + m.w <= s.w - s.right && m.y > s.top_row() + TOP_R && m.y + m.h <= s.h - s.bottom, "{m:?} on {s:?}");
+            for i in 0..6 {
+                let r = m.row(i);
+                assert_eq!(m.row_at(r.0 + r.2 * 0.5, r.1 + r.3 * 0.5), Some(i));
+                assert!(m.covers(r.0, r.1) && m.covers(r.0 + r.2, r.1 + r.3));
+            }
+        }
     }
 
     #[test]
@@ -837,30 +1018,29 @@ mod tests {
     }
 
     #[test]
-    fn nothing_covers_the_games_icons() {
-        // Measured on a 956 x 440 iPhone: x 748 to 801, down to 229.
+    fn the_games_icons_move_into_the_top_row() {
+        // Measured on a 956 x 440 iPhone: x 748 to 801, down to 229, the hint's text right above.
         let s = screens()[4];
         assert!((s.icons_left() - 748.0).abs() < 6.0);
-        for b in Layout::standard(&s).buttons.iter().filter(|b| b.visible && !s.on_icon(b)) {
-            let (x, y, r) = (b.x * s.w, b.y * s.h, b.size * s.min_side() * 0.5);
-            let d = (x - x.clamp(748.0, 801.0)).hypot(y - y.clamp(33.0, 229.0));
-            assert!(d >= r, "{:?} covers them", b.action);
-        }
-    }
-
-    #[test]
-    fn the_icons_are_buttons() {
+        assert_eq!(s.icon_of((730.0, 12.0, 14.0, 16.0)), None, "the hint");
+        assert_eq!(s.icon_of((0.0, 0.0, 956.0, 440.0)), None, "a full-screen effect");
+        assert_eq!(s.icon_of((760.0, 300.0, 40.0, 40.0)), None, "below them");
         for s in screens() {
-            let l = Layout::standard(&s);
-            for a in Action::ICONS {
-                let (x, y, _) = s.icon(a).unwrap();
-                assert_eq!(l.hit(x, y, s.w, s.h), Some(a));
+            let (l, k) = (Layout::standard(&s), s.h / 440.0);
+            for (i, a) in Action::ICONS.into_iter().enumerate() {
+                let (x, y, r) = s.game_icon(i);
                 let b = l.button(a).unwrap();
-                assert!(s.on_icon(b) && b.size * s.min_side() >= 40.0, "{a:?} on {s:?}");
+                let (m, dx, dy) = b.icon_move(&s).unwrap();
+                assert_eq!(s.icon_of((x - r, y - r, 2.0 * r, 2.0 * r)), Some(i));
+                assert_eq!(s.icon_of((x - 8.0 * k, y + 23.0 * k, 9.0 * k, 16.0 * k)), Some(i), "a digit of its number");
+                let c = (x * m + dx, y * m + dy);
+                assert!((c.0 - b.x * s.w).abs() < 0.1 && (c.1 - s.top_row()).abs() < 2.1 && r * m < 25.0, "{a:?} on {s:?}");
+                assert!((y + 39.0 * k) * m + dy <= s.row_bottom(), "its number on {s:?}");
+                assert_eq!(l.hit(c.0, c.1, s.w, s.h), Some(a));
             }
-            assert!(!s.on_icon(l.button(Action::Map).unwrap()));
+            let holster = l.button(Action::Holster).unwrap();
+            assert!(holster.y * s.h > s.row_bottom() + 40.0 && holster.x > 0.5);
         }
-        assert_eq!(Action::label_for("PrevWeapon").as_deref(), Some("WEAPON ICON"));
     }
 
     #[test]
@@ -882,7 +1062,7 @@ mod tests {
     #[test]
     fn older_files_keep_their_settings_only() {
         let t = Layout::current_text("# Postal 2 touch layout v5\nlook 1.5\nrun 1\nbutton fire 0.1 0.1 0.1 1 1").unwrap();
-        let l = Layout::from_text(&t, Layout::default()).unwrap();
+        let l = Layout::from_text(&t, Layout::default()).0;
         assert!(l.always_run && l.look_sensitivity == 1.5 && l.buttons == Layout::default().buttons);
         assert!(Layout::current_text("# Postal 2 touch layout v6\nfps 1").is_some_and(|t| t.contains("fps 1")));
         assert!(Layout::current_text("# Postal 2 touch layout v4").is_none());

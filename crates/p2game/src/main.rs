@@ -56,6 +56,8 @@ mod smoke;
 mod ui;
 mod touchctl;
 mod wheel;
+mod cheats;
+mod cheatmenu;
 mod perflog;
 use p2game::envflags;
 #[cfg(feature = "window")]

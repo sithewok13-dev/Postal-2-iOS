@@ -4,14 +4,16 @@
 
 #![allow(dead_code, unused_imports)]
 
+use std::ffi::{CString, c_char};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use p2game::config::BootConfig;
 use p2game::envflags;
 use p2game::level::World;
 use upkg::Package;
 
+mod gamefiles;
 #[path = "../../p2game/src/launch.rs"]
 mod launch;
 #[path = "../../p2game/src/sampler.rs"]
@@ -46,6 +48,10 @@ mod ui;
 mod touchctl;
 #[path = "../../p2game/src/wheel.rs"]
 mod wheel;
+#[path = "../../p2game/src/cheats.rs"]
+mod cheats;
+#[path = "../../p2game/src/cheatmenu.rs"]
+mod cheatmenu;
 #[path = "../../p2game/src/perflog.rs"]
 mod perflog;
 #[path = "../../p2game/src/settings.rs"]
@@ -115,51 +121,75 @@ fn ios_documents_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Documents"))
 }
 
-fn is_valid_game_root(dir: &Path) -> bool {
-    upkg::ci::join(dir, "System").is_dir() && upkg::ci::join(dir, "Maps").is_dir()
-}
-
-/// Searches standard subdirectories inside `$HOME/Documents` for the user-supplied POSTAL 2 files.
 fn find_game_root() -> Option<PathBuf> {
-    let docs = ios_documents_dir()?;
-    let candidates = [
-        docs.join("Postal2"),
-        docs.join("POSTAL2Complete"),
-        docs.join("POSTAL 2"),
-        docs.join("Postal 2"),
-        docs.join("POSTAL2"),
-        docs.clone(),
-    ];
-    for c in candidates {
-        if is_valid_game_root(&c) {
-            return Some(c);
-        }
-    }
-    // Also check one level deep inside Documents in case the user copied a differently named folder.
-    if let Ok(entries) = std::fs::read_dir(&docs) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() && is_valid_game_root(&p) {
-                return Some(p);
-            }
-        }
-    }
-    None
+    let found = gamefiles::search(&ios_documents_dir()?);
+    if found.missing.is_empty() { found.root } else { None }
 }
 
-/// C entry point invoked by `ios/src/main.m` once game files are verified.
+/// Text handed to `ios/src/main.m`; the pointer holds until the next call for the same slot.
+fn to_c(slot: &'static Mutex<CString>, text: String) -> *const c_char {
+    let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+    *slot = CString::new(text.replace('\0', " ")).unwrap_or_default();
+    slot.as_ptr()
+}
+
+/// What the game cannot start without, one per line; empty when it is all there. Main thread only.
+#[unsafe(no_mangle)]
+pub extern "C" fn postal2_ios_missing_files() -> *const c_char {
+    static TEXT: LazyLock<Mutex<CString>> = LazyLock::new(Default::default);
+    let missing = match ios_documents_dir() {
+        Some(docs) => gamefiles::search(&docs).missing,
+        None => vec!["Documents".into()],
+    };
+    to_c(&TEXT, missing.join("\n"))
+}
+
+/// Content folders not copied yet, one per line. The game starts without them, so they only show
+/// on the setup screen. Main thread only.
+#[unsafe(no_mangle)]
+pub extern "C" fn postal2_ios_missing_content() -> *const c_char {
+    static TEXT: LazyLock<Mutex<CString>> = LazyLock::new(Default::default);
+    let docs = ios_documents_dir().unwrap_or_default();
+    let root = gamefiles::search(&docs).root.unwrap_or(docs);
+    to_c(&TEXT, gamefiles::missing_content(&root).join("\n"))
+}
+
+/// Why the last start failed.
+static START_ERROR: Mutex<String> = Mutex::new(String::new());
+
+/// The reason [`postal2_ios_main`] came back; empty if it did not. Main thread only.
+#[unsafe(no_mangle)]
+pub extern "C" fn postal2_ios_start_error() -> *const c_char {
+    static TEXT: LazyLock<Mutex<CString>> = LazyLock::new(Default::default);
+    to_c(&TEXT, START_ERROR.lock().unwrap_or_else(|e| e.into_inner()).clone())
+}
+
+/// C entry point invoked by `ios/src/main.m` once game files are verified. Only comes back if the
+/// game could not start: UIKit owns the loop from then on.
 #[unsafe(no_mangle)]
 pub extern "C" fn postal2_ios_main() {
     crate::perflog::install_panic_hook();
-    let Some(root) = find_game_root() else {
-        eprintln!("POSTAL 2 game data not found in Documents/Postal2.");
-        return;
+    let error = match find_game_root() {
+        None => "POSTAL 2 game data not found in Documents/Postal2.".to_string(),
+        Some(root) => {
+            for name in gamefiles::missing_content(&root) {
+                eprintln!("The {name} folder is not in {}.", root.display());
+            }
+            // Broken or half-copied packages panic while the first level loads.
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(root))) {
+                Ok(Ok(())) => "The game closed while starting.".into(),
+                Ok(Err(e)) => e,
+                Err(p) => p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "Unknown error.".into()),
+            }
+        }
     };
-    run(root);
+    p2game::audio::shutdown_device();
+    eprintln!("start failed: {error}");
+    *START_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = error;
 }
 
 /// Same host setup as the windowed path of `p2game/src/main.rs`, minus the CLI.
-fn run(root: PathBuf) {
+fn run(root: PathBuf) -> Result<(), String> {
     let out_dir = ios_documents_dir().map(|d| d.join("out")).unwrap_or_else(|| PathBuf::from("out"));
     let args = Args {
         root: root.clone(),
@@ -186,12 +216,7 @@ fn run(root: PathBuf) {
     p2game::clock::install();
     p2game::fx_glue::install(&args.root);
 
-    let cfg = match BootConfig::load(&system) {
-        Ok(cfg) => cfg,
-        Err(e) => {
-            eprintln!("Failed to load .ini files in {}: {e}", system.display());
-            return;
-        }
-    };
+    let cfg = BootConfig::load(&system).map_err(|e| format!("Failed to load .ini files in {}: {e}", system.display()))?;
     window::run(cfg, args);
+    Ok(())
 }

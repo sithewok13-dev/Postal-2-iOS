@@ -153,6 +153,8 @@ pub(crate) struct Frontend {
     pub frames: u32,
     /// The player holds still (the weapon wheel is open).
     pub frozen: bool,
+    /// A menu or a full-screen screen had the keys in the last frame.
+    was_captured: bool,
     /// Script-driven player movement (off: fly camera only).
     pub drive_player: bool,
     menu_shown: bool,
@@ -194,7 +196,7 @@ impl Frontend {
         MATERIALS.with(|m| *m.borrow_mut() = Some(db));
         p2game::host::register_level_hook(level_hook);
         level_hook(&game.host, &mut game.world.vm);
-        Frontend { host: None, input, shell, level_key: 0, frames: 0, frozen: false, drive_player, menu_shown: false, map_scripts_menu: None }
+        Frontend { host: None, input, shell, level_key: 0, frames: 0, frozen: false, was_captured: false, drive_player, menu_shown: false, map_scripts_menu: None }
     }
 
     /// The key the player has bound to a command (`Fire`, `Jump`, ...), or for `Axis <name> +` or
@@ -381,6 +383,12 @@ impl Frontend {
         }
         SNAPSHOT.with(|s| *s.borrow_mut() = Some(self.input.borrow().clone()));
         let mut input = self.input.borrow_mut();
+        // A menu coming up lets go of every key itself: it may keep the releases from the bindings,
+        // which would leave FIRE or CROUCH on.
+        if let (true, Some(pc), true) = (out.captured && !self.was_captured, pc, self.drive_player) {
+            input.reset(&mut PcTarget { vm, pc });
+        }
+        self.was_captured = out.captured;
         if let Some(pc) = pc {
             if self.drive_player && !out.captured {
                 // The PlayerController accumulates raw axes each frame; PlayerInput consumes them.

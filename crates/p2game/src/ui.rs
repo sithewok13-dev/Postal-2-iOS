@@ -10,6 +10,8 @@
 //! [`UiInput::captured`] is set so the fly camera stays still.
 
 use crate::frontend::{FrameInput, Frontend};
+use crate::cheats::Switch;
+use crate::touchctl::CheatAsk;
 use crate::window::Sim;
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
@@ -37,6 +39,7 @@ pub(crate) struct UiState {
     pub(crate) smoke: Option<crate::smoke::SmokeDriver>,
     /// Stage screenshots still to take: (frames to wait, stage name).
     pub(crate) shots: Vec<(u32, String)>,
+    cheats: crate::cheats::Cheats,
 }
 
 pub(crate) struct UiPlugin;
@@ -53,17 +56,27 @@ impl Plugin for UiPlugin {
 pub(crate) fn install(app: &mut App, sim: &mut Sim, game_root: &std::path::Path) {
     let lib = sim.game.host.lib.clone();
     let drive_player = !std::env::args().any(|a| a == "--fly");
+    fn level_hook(_: &p2game::host::GameHost, vm: &mut uscript::vm::Vm) {
+        vm.watch_calls("Click", |_, me, _, after| {
+            if let (Some(me), false) = (me, after) {
+                CLICKED.with(|c| c.borrow_mut().push(me));
+            }
+        });
+    }
+    p2game::host::register_level_hook(level_hook);
+    level_hook(&sim.game.host, &mut sim.game.world.vm);
     let front = Frontend::install(&mut sim.game, game_root, 1600, 900, drive_player);
     let smoke = std::env::args().any(|a| a == "--smoke").then(|| {
         let intro = std::env::args().skip_while(|a| a != "--intro-secs").nth(1).and_then(|s| s.parse().ok()).unwrap_or(120.0);
         crate::smoke::SmokeDriver::new(intro)
     });
     app.insert_resource(crate::touchctl::TouchCtl::load())
-        .add_systems(bevy::prelude::Update, (crate::touchctl::overlay_system, crate::wheel::wheel_system))
+        .add_systems(bevy::prelude::Update, (crate::touchctl::overlay_system, crate::wheel::wheel_system, crate::cheatmenu::cheat_menu_system))
+        .add_systems(bevy::prelude::PreUpdate, leaving_app)
         .init_resource::<crate::perflog::PerfState>()
         .add_systems(bevy::prelude::Update, crate::perflog::perf_system)
         .add_systems(bevy::prelude::Update, crate::perflog::render_tune);
-    app.add_plugins(CanvasPlugin { lib, clear: None }).insert_non_send(UiState { front, smoke, shots: Vec::new() });
+    app.add_plugins(CanvasPlugin { lib, clear: None }).insert_non_send(UiState { front, smoke, shots: Vec::new(), cheats: Default::default() });
     // Draw touch controls after the canvas and all gameplay cameras.
     if cfg!(any(target_os = "android", target_os = "ios")) {
         app.world_mut().spawn((
@@ -93,6 +106,15 @@ pub(crate) fn install(app: &mut App, sim: &mut Sim, game_root: &std::path::Path)
             ClearCamera,
         ));
         app.add_systems(bevy::prelude::PostUpdate, sync_clear_camera.before(bevy::camera::CameraUpdateSystems));
+    }
+}
+
+/// Leaving the app (or a call) opens the pause menu, so coming back isn't straight into a fight.
+fn leaving_app(mut events: MessageReader<bevy::window::AppLifecycle>, mut touch: ResMut<crate::touchctl::TouchCtl>) {
+    use bevy::window::AppLifecycle::{Suspended, WillSuspend};
+    // (Bevy tells of the first as the second, with one more frame to come)
+    if events.read().any(|e| matches!(e, WillSuspend | Suspended)) {
+        touch.leaving = true;
     }
 }
 
@@ -172,8 +194,9 @@ pub(crate) fn ui_frame(
     mut exit: MessageWriter<AppExit>,
 ) {
     if sim.travelling || sim.reload {
-        touch.release_all();
+        touch.travel();
         capture.frozen = false;
+        ui.front.frozen = false;
         return;
     }
     let Ok(mut win) = windows.single_mut() else { return };
@@ -203,12 +226,28 @@ pub(crate) fn ui_frame(
     // Touch controls: menus get taps as clicks, the game gets the stick, the buttons and look drags.
     // Physical pixels per logical point: the UI works in physical pixels, touches come in logical.
     let scale = win.physical_width() as f32 / win.width().max(1.0);
-    touch.can_skip = p2game::cinema::cinema().is_some_and(|c| c.can_skip());
+    (touch.can_skip, touch.in_scene) = p2game::cinema::cinema().map_or((false, false), |c| (c.can_skip(), c.in_scene()));
     let touched = crate::touchctl::frame(&mut touch, &touches, (win.width(), win.height()), capture.captured, dt, scale, &mut |c: &str| ui.front.command_key(c));
     let had_touch_ev = !touched.events.is_empty();
-    if touched.cheats {
-        crate::devmenu::DEV_TOGGLE.store(true, std::sync::atomic::Ordering::Relaxed);
+    match touch.cheat_ask.take() {
+        Some(CheatAsk::Main) => {
+            let on = !ui.cheats.main_on();
+            ui.cheats.set_main(&mut sim, on);
+            if ui.cheats.main_on() {
+                touch.burst = crate::touchctl::BURST_SECS;
+            }
+            touch.say(if ui.cheats.main_on() { "God mode, all weapons, endless ammo" } else { "Cheats off" });
+        }
+        Some(CheatAsk::Switch(s)) => {
+            let on = !ui.cheats.is_on(s);
+            ui.cheats.set(&mut sim, s, on);
+        }
+        Some(CheatAsk::Off) => ui.cheats.all_off(&mut sim),
+        None => {}
     }
+    ui.cheats.frame(&mut sim);
+    touch.cheat_on = ui.cheats.main_on();
+    touch.switches = Switch::ALL.into_iter().filter(|s| ui.cheats.is_on(*s)).collect();
     if let Some(pc) = sim.game.player_controller {
         let vm = &mut sim.game.world.vm;
         if touch.wants_wheel() {
@@ -218,12 +257,18 @@ pub(crate) fn ui_frame(
         if let Some(w) = touch.picked.take() {
             crate::wheel::select(vm, pc, w);
         }
-        // A tap during a scene is the PC game's skip key, down for a moment.
+        // A tap during a scene is the PC game's skip key, down for a moment: until the scene took it.
+        let pressing = touch.skipping();
         if let Some(down) = touch.skip_key(dt) {
+            let taken = pressing && !vm.get_prop(pc, "bWantsToSkip").is_some_and(|v| v.as_int() != 0);
+            if taken {
+                touch.skipped();
+            }
+            let down = down && !taken;
             vm.set_prop(pc, "bWantsToSkip", uscript::vm::Value::Byte(down as u8));
         }
     }
-    capture.frozen = touch.wheel.is_some();
+    capture.frozen = touch.holds_game();
     ui.front.frozen = capture.frozen;
     if !touched.execs.is_empty() {
         if let Some(pc) = sim.game.player_controller {
@@ -232,7 +277,9 @@ pub(crate) fn ui_frame(
             }
         }
     }
-    let had_touch_release = touched.events.iter().any(|e| e.key == p2input::Key::LEFT_MOUSE && e.action == p2input::Action::Release);
+    let had_touch_release = touched.tapped;
+    // Whether the menu's own click handling ran on what was tapped.
+    CLICKED.with(|c| c.borrow_mut().clear());
     events.extend(touched.events);
     // Full-screen script screens (the map) close with their end key; a tap on one sends it.
     if had_touch_release {
@@ -288,7 +335,8 @@ pub(crate) fn ui_frame(
             let cur_menu = vm.get_prop(root, "MyMenu").and_then(|v| v.as_obj());
             let mw = vm.get_prop(root, "MouseWindow").and_then(|v| v.as_obj()).or(prev_mw);
             if cur_menu == prev_menu {
-                if let Some(target) = mw.filter(|&o| !vm.objects[o].deleted) {
+                let clicked = |o: ObjId| CLICKED.with(|c| c.borrow().contains(&o));
+                if let Some(target) = mw.filter(|&o| !vm.objects[o].deleted && !clicked(o)) {
                     let c = vm.objects[target].class;
                     let cls_name = vm.classes[c].name.clone();
                     if (cls_name.contains("Choice") || cls_name.contains("Button")) && !cls_name.contains("Check") {
@@ -344,12 +392,11 @@ pub(crate) fn ui_frame(
     // effects over the rendered frame, after the HUD.
     draw_scene_titles(w, h);
     hud.0.items = natives::with_context(|ctx| std::mem::take(&mut ctx.canvas.items));
-    // The game's hints at the top go under the touch controls' top row.
-    if let Some((bottom, right)) = touch.text_strip(scale).filter(|_| !out.captured) {
+    // The game's icons go to their buttons, and its hints at the top under them.
+    if cfg!(any(target_os = "android", target_os = "ios")) && !out.captured && !touch.menu {
         let boxes: Vec<_> = hud.0.items.iter().map(|i| (i.x, i.y, i.w, i.h)).collect();
-        let (moved, dy) = p2touch::text_under_row(&boxes, bottom, right);
-        for (it, _) in hud.0.items.iter_mut().zip(moved).filter(|(_, m)| *m) {
-            it.y += dy;
+        for (it, (k, dx, dy)) in hud.0.items.iter_mut().zip(touch.arrange(&boxes, scale, dt)) {
+            (it.x, it.y, it.w, it.h) = (it.x * k + dx, it.y * k + dy, it.w * k, it.h * k);
         }
     }
     // `P2GAME_ITEMS=frame`: lists the canvas items drawn on that frame.
@@ -417,6 +464,8 @@ pub(crate) fn ui_frame(
 }
 
 thread_local! {
+    /// What a script `Click` ran on since the last tap (see `install`).
+    static CLICKED: std::cell::RefCell<Vec<ObjId>> = const { std::cell::RefCell::new(Vec::new()) };
     static LAST_MAP: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static DONE_FRAMES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }

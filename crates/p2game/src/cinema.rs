@@ -152,15 +152,25 @@ impl SceneHost for Actors<'_> {
     }
 }
 
+/// The game lets some scenes be skipped only the second time: on a phone they can be at once.
+fn seen_ok(vm: &Vm, sm: ObjId) -> bool {
+    cfg!(any(target_os = "ios", target_os = "android")) && vm.get_prop(sm, "bLetPlayerSkipIfSeen").is_some_and(|v| v.as_bool())
+}
+
 impl Cinema {
     /// The screen fade of the running scene: (RGBA color, coverage 0..1).
     pub fn fade(&self) -> Option<([u8; 4], f32)> {
         self.view.borrow().as_ref().and_then(|v| v.fade)
     }
 
-    /// Whether a scene is running that the game lets the player skip.
+    /// Whether a scene is running that the player can skip.
     pub fn can_skip(&self) -> bool {
         self.scenes.borrow().values().any(|p| p.is_running() && p.time > 0.0 && p.scene.let_player_skip)
+    }
+
+    /// Whether a scene has the camera (others only move an actor while the player plays on).
+    pub fn in_scene(&self) -> bool {
+        self.scenes.borrow().values().any(|p| p.is_running() && p.time > 0.0 && p.scene.affect == p2matinee::scene::Affect::ViewportCamera)
     }
 
     fn frame(&self, vm: &mut Vm, dt: f32) {
@@ -184,7 +194,7 @@ impl Cinema {
             // them, e.g. P2Player.StartCutscene for bLetPlayerSkipIfSeen).
             let viewer = vm.get_prop(sm, "Viewer").and_then(|x| x.as_obj());
             let wants_skip = viewer.and_then(|v| vm.get_prop(v, "bWantsToSkip")).is_some_and(|v| v.as_int() != 0);
-            let can_skip = vm.get_prop(sm, "bLetPlayerSkip").is_some_and(|v| v.as_bool());
+            let can_skip = vm.get_prop(sm, "bLetPlayerSkip").is_some_and(|v| v.as_bool()) || seen_ok(vm, sm);
             let can_ff = vm.get_prop(sm, "bLetPlayerFastForward").is_some_and(|v| v.as_bool());
             let mut skipped = false;
             let mut events = Vec::new();

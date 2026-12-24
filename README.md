@@ -16,10 +16,12 @@ This repository contains the port source code. Game data is not included.
 
 - **Move:** the stick appears where your left thumb lands. It walks; push it up onto the arrows above it to run.
 - **Look:** drag anywhere else. A drag that starts on FIRE or a button around it looks too.
-- **The game's icons at the right are buttons:** weapon (tap for the next; slide from it for the weapon wheel and lift on a weapon, or hold it and tap one), item (tap to use it, hold for the next one) and heart (tap to heal).
+- **The game's icons at the top are buttons:** weapon (tap for the next; slide from it for the weapon wheel and lift on a weapon, or hold it and tap one), item (tap to use it, hold for the next one) and heart (tap to heal).
+- **CHEAT (the Dude's face at the top):** hold for god mode, all weapons and endless ammo; hold again to end them. Tap for more: noclip, ignored, slow motion, low gravity, freeze people and third person. These end with the level.
 - **Scenes and screens:** tap to skip the ones the game lets you skip.
 - **SAVE / LOAD:** tap for the game's own save or load page. Hold for a moment (a ring fills) to quick save or quick load. Slide off to cancel.
-- **MENU:** tap for the game menu. Hold for the tray: CHEAT, EDIT (move, resize or hide buttons), FPS (show the frame rate), LOOK (look speed) and RUN (always run).
+- **MENU:** tap for the game menu. Hold for the tray: CHEAT (show or hide that button), EDIT, FADE (how strong the controls are drawn), FPS (show the frame rate), LOOK (look speed; hold for normal) and RUN (always run).
+- **EDIT:** drag a button to move it. Tap one and use - or + to resize it, or HIDE; with none selected, - and + resize them all. Tap one twice to put it back, hold RESET to put them all back.
 
 ## Build
 
@@ -35,6 +37,6 @@ Run the **ios** workflow under GitHub Actions. It builds an unsigned ARM64 IPA o
 ## Troubleshooting
 
 For crashes, include `game_log.txt` from the app's Files folder when reporting an issue.
-Changes made with EDIT, FPS, LOOK or RUN are kept in `touch_layout.txt` in the same folder. Delete it and reopen the app to go back to the normal controls.
+Changes made in the tray are kept in `touch_layout.txt` in the same folder. Delete it and reopen the app to go back to the normal controls.
 
 POSTAL 2 is a trademark of Running With Scissors. You must provide your own legally obtained game data.

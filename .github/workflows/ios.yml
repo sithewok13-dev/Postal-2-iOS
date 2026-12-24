@@ -23,6 +23,9 @@ jobs:
         with:
           key: ios
 
+      - name: Test the touch controls
+        run: cargo test --locked -p p2touch
+
       - name: Install XcodeGen
         run: |
           curl -fsSL --retry 5 --retry-all-errors https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip -o /tmp/xcodegen.zip
@@ -35,6 +38,12 @@ jobs:
           cargo build --locked --profile qa -p p2ios --lib --target aarch64-apple-ios
           mkdir -p ios/lib
           cp target/aarch64-apple-ios/qa/libpostal2_ios.a ios/lib/libpostal2_ios.a
+
+      - name: Stamp build number and date
+        working-directory: ios
+        run: |
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" Info.plist
+          /usr/libexec/PlistBuddy -c "Add :P2BuildDate string $(date -u +%F)" Info.plist
 
       - name: Generate Xcode project
         working-directory: ios

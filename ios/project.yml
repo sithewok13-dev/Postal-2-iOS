@@ -31,6 +31,8 @@ targets:
           - "-liconv"
           - "-lz"
           - "-lc++"
+          # Script calls nest deeply on the main thread, which gets 1 MB by default. This is 16 MB.
+          - "-Wl,-stack_size,0x1000000"
         CODE_SIGN_STYLE: Manual
     dependencies:
       - sdk: Metal.framework

@@ -65,6 +65,21 @@ pub struct Ai {
 }
 
 thread_local! {
+    /// The AI neither sees nor hears the player.
+    static PLAYER_IGNORED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Hides the player from the AI's eyes and ears, or stops doing so.
+pub fn set_player_ignored(on: bool) {
+    PLAYER_IGNORED.with(|c| c.set(on));
+}
+
+/// Whether `other` is a player's pawn the AI must not notice now.
+fn unnoticed(vm: &Vm, viewer: ObjId, other: ObjId) -> bool {
+    PLAYER_IGNORED.with(|c| c.get()) && !is_a(vm, viewer, "PlayerController") && obj(vm, other, "Controller").is_some_and(|c| is_a(vm, c, "PlayerController"))
+}
+
+thread_local! {
     static AI: RefCell<Option<Rc<Ai>>> = const { RefCell::new(None) };
 }
 
@@ -87,6 +102,7 @@ fn level_hook(host: &GameHost, vm: &mut Vm) {
     vm.register_native("MakeNoise", make_noise);
     vm.register_native("SafeToGoIntoStasis", safe_to_go_into_stasis);
     vm.register_native("CanSee", can_see_native);
+    vm.register_native("LineOfSightTo", line_of_sight_to);
     a.moving.borrow_mut().clear();
     a.occl.borrow_mut().clear();
     ISA.with(|m| m.borrow_mut().clear());
@@ -280,6 +296,9 @@ fn local_view(vm: &Vm) -> Option<(ObjId, Option<ObjId>, Vec3, Vec3, f32)> {
 
 /// `CanSee`: within SightRadius, inside PeripheralVision and in line of sight.
 pub fn can_see(vm: &Vm, viewer: ObjId, other: ObjId) -> bool {
+    if unnoticed(vm, viewer, other) {
+        return false;
+    }
     let vp = if is_a(vm, viewer, "Controller") { obj(vm, viewer, "Pawn") } else { Some(viewer) };
     let Some(vp) = vp else { return false };
     let from = eye(vm, vp);
@@ -303,6 +322,16 @@ fn can_see_native(vm: &mut Vm, a: &mut Vec<Value>) -> uscript::Result<Value> {
     Ok(Value::Bool(can_see(vm, me, o)))
 }
 
+/// `LineOfSightTo`: the host's, except that nobody has one to a player they must not notice.
+fn line_of_sight_to(vm: &mut Vm, a: &mut Vec<Value>) -> uscript::Result<Value> {
+    let (Some(me), Some(o)) = (vm.native_self(), a.first().and_then(|v| v.as_obj())) else { return Ok(Value::Bool(false)) };
+    if vm.objects.get(o).is_none_or(|x| x.deleted) || unnoticed(vm, me, o) {
+        return Ok(Value::Bool(false));
+    }
+    let h = vm.host();
+    Ok(Value::Bool(h.line_of_sight(vm, me, o)))
+}
+
 fn safe_to_go_into_stasis(vm: &mut Vm, a: &mut Vec<Value>) -> uscript::Result<Value> {
     let Some(me) = vm.native_self() else { return Ok(Value::Bool(true)) };
     let min = a.first().map(|v| v.as_float()).unwrap_or(1000.0);
@@ -324,7 +353,7 @@ fn make_noise(vm: &mut Vm, a: &mut Vec<Value>) -> uscript::Result<Value> {
     // Only noises made by (or for) players are propagated, as the engine does for AI.
     let inst = if is_a(vm, me, "Pawn") { Some(me) } else { obj(vm, me, "Instigator") };
     let player_made = inst.and_then(|p| obj(vm, p, "Controller")).is_some_and(|c| is_a(vm, c, "PlayerController") || pb(vm, c, "bIsPlayer"));
-    if !player_made {
+    if !player_made || PLAYER_IGNORED.with(|c| c.get()) {
         return Ok(Value::Void);
     }
     let src = Vec3::from(vm.actor_loc(me));
@@ -333,7 +362,7 @@ fn make_noise(vm: &mut Vm, a: &mut Vec<Value>) -> uscript::Result<Value> {
         .actors
         .iter()
         .copied()
-        .filter(|&c| !vm.objects[c].deleted && is_a(vm, c, "AIController") && !pb(vm, c, "bStasis"))
+        .filter(|&c| !vm.objects[c].deleted && is_a(vm, c, "AIController") && !pb(vm, c, "bStasis") && !vm.is_held(c))
         .filter_map(|c| obj(vm, c, "Pawn").filter(|&p| Some(p) != inst && p != me).map(|p| (c, p)))
         .collect();
     let mut heard = 0;
@@ -365,7 +394,7 @@ impl Ai {
     /// that follows the speed. When the pawn stops, script gets `PlayWaiting` to pick its idle.
     /// Controllers with `bControlAnimations` (scripted sequences) keep control.
     fn movement_anims(&self, vm: &mut Vm, host: &GameHost, dt: f32) {
-        let pawns: Vec<ObjId> = host.anims.borrow().keys().copied().filter(|&p| !vm.objects[p].deleted && is_a(vm, p, "Pawn") && pb(vm, p, "bPhysicsAnimUpdate")).collect();
+        let pawns: Vec<ObjId> = host.anims.borrow().keys().copied().filter(|&p| !vm.objects[p].deleted && is_a(vm, p, "Pawn") && pb(vm, p, "bPhysicsAnimUpdate") && !vm.is_held(p)).collect();
         let mut stopped = Vec::new();
         let dt = dt.max(1e-3);
         {
@@ -506,6 +535,8 @@ impl Ai {
                 }
             }
         }
+        // People held still notice nothing, turn to nothing and do not wake.
+        let pawns: Vec<ObjId> = if vm.frozen_ai { pawns.into_iter().filter(|&p| !vm.is_held(p)).collect() } else { pawns };
         // 2. Native stasis tick.
         let mut wake = Vec::new();
         for &p in &pawns {
@@ -606,8 +637,28 @@ impl Ai {
 }
 
 #[cfg(test)]
+#[path = "../../uscript/tests/fake/mod.rs"]
+mod fake;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ignored_player_is_seen_by_nobody_and_then_again() {
+        let (mut vm, w) = fake::world("ignored");
+        let [watcher, pawn, _] = fake::someone(&mut vm);
+        let [_, other, _] = fake::someone(&mut vm);
+        for (p, x) in [(w.pawn, 200.0), (other, 100.0)] {
+            vm.set_prop(p, "Location", Value::Vector([x, 0.0, 0.0]));
+        }
+        assert!(can_see(&vm, watcher, w.pawn) && can_see(&vm, pawn, w.pawn));
+        set_player_ignored(true);
+        assert!(!can_see(&vm, watcher, w.pawn) && !can_see(&vm, pawn, w.pawn));
+        assert!(can_see(&vm, watcher, other), "others are not hidden");
+        set_player_ignored(false);
+        assert!(can_see(&vm, watcher, w.pawn));
+    }
 
     #[test]
     fn rotator_forward() {

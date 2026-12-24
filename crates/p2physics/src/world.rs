@@ -58,6 +58,8 @@ pub struct PhysWorld {
     pub default_volume_info: VolumeInfo,
     /// Actors below this Z get `FellOutOfWorld` (LevelInfo.KillZ in later engines; here a guard).
     pub kill_z: f32,
+    /// Actors that stand still for now, velocity and all, except to finish a fall.
+    pub held: std::collections::HashSet<ActorId>,
     pub stats: PhysStats,
 }
 
@@ -83,6 +85,7 @@ impl PhysWorld {
             default_volume: None,
             default_volume_info: VolumeInfo::default(),
             kill_z,
+            held: Default::default(),
             stats: PhysStats::default(),
         }
     }

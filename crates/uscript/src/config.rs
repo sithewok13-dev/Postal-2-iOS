@@ -362,7 +362,9 @@ impl Vm {
                 "user.ini" => "User.ini".to_string(),
                 f => f.to_string(),
             };
-            std::fs::write(dir.join(&name), u.render()).map_err(|e| crate::ScriptError::Bad(format!("writing {name}: {e}")))?;
+            // Beside the old file first: the app can be killed at any moment.
+            let new = dir.join(format!("{name}.new"));
+            std::fs::write(&new, u.render()).and_then(|_| std::fs::rename(&new, dir.join(&name))).map_err(|e| crate::ScriptError::Bad(format!("writing {name}: {e}")))?;
             u.dirty = false;
             self.config.writes += 1;
         }

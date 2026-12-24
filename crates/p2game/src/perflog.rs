@@ -37,6 +37,13 @@ pub(crate) struct FpsText;
 unsafe extern "C" {
     fn p2_ios_memory_mb(used_mb: *mut u64, avail_mb: *mut u64);
     fn p2_ios_take_memory_warning() -> i32;
+    fn p2_ios_take_audio_restart() -> i32;
+}
+
+/// Whether iOS stopped the sound since the last call and it has to be opened again.
+#[cfg(target_os = "ios")]
+pub(crate) fn take_audio_restart() -> bool {
+    unsafe { p2_ios_take_audio_restart() != 0 }
 }
 
 pub(crate) fn take_memory_warning() -> bool {

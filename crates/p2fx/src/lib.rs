@@ -55,13 +55,15 @@ pub struct FxClock {
     pub fixed_dt: Option<f32>,
     /// Global pause.
     pub paused: bool,
+    /// Speed of the world (slow motion): scales every step.
+    pub speed: f32,
     /// Largest step simulated per frame (UE2 clamps long frames too).
     pub max_dt: f32,
 }
 
 impl Default for FxClock {
     fn default() -> Self {
-        Self { fixed_dt: None, paused: false, max_dt: 0.1 }
+        Self { fixed_dt: None, paused: false, speed: 1.0, max_dt: 0.1 }
     }
 }
 
@@ -457,7 +459,7 @@ fn tick_instances(time: Res<Time>, clock: Res<FxClock>, coll: Option<Res<collide
     if clock.paused {
         return;
     }
-    let dt = clock.fixed_dt.unwrap_or(time.delta_secs()).min(clock.max_dt);
+    let dt = clock.fixed_dt.unwrap_or(time.delta_secs()).min(clock.max_dt) * clock.speed;
     if dt <= 0.0 {
         return;
     }

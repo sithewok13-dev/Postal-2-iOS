@@ -328,22 +328,33 @@ impl Game {
         Some(split_url(&url))
     }
 
+    /// Why `map` cannot be travelled to, if it can't: its file is missing or does not open. To be
+    /// asked before anything of this level is dropped.
+    pub fn map_problem(&self, map: &str) -> Option<String> {
+        self.open_map(map).err()
+    }
+
+    fn open_map(&self, map: &str) -> Result<upkg::Package, String> {
+        let map = map.split('#').next().unwrap_or(map);
+        let stem = Path::new(map).file_stem().and_then(|s| s.to_str()).unwrap_or(map);
+        let path = self.world.files.path(stem).filter(|p| p.is_file()).ok_or_else(|| format!("The map {stem} is missing"))?;
+        upkg::Package::open(path).map_err(|e| format!("The map {stem} can't be read: {e}"))
+    }
+
     /// Ends this level and boots `map` with `options` on the same VM (classes stay loaded; the
     /// previous level's objects are dropped). The `?Game=` option picks the GameInfo. Returns
     /// false (keeping the current level) if the map cannot be opened.
     pub fn travel(&mut self, map: &str, options: &str) -> bool {
-        // `Map#Portal`: the portal names the arrival point (a teleporter tag); the map is before it.
-        let (map, portal) = map.split_once('#').unwrap_or((map, ""));
-        self.portal = portal.to_string();
-        let stem = std::path::Path::new(map).file_stem().and_then(|s| s.to_str()).unwrap_or(map).to_string();
         let t0 = std::time::Instant::now();
-        let Some(map_path) = self.world.files.path(&stem).cloned() else { return false };
-        if !map_path.is_file() {
-            return false;
-        }
+        // Opened while the old level is whole, so that a bad file leaves it so. Where memory is
+        // tight packages are mapped files: only the new map's tables overlap the old level.
+        let Ok(pkg) = self.open_map(map) else { return false };
+        boot_lap(t0, "travel: package opened");
+        // `Map#Portal`: the portal names the arrival point (a teleporter tag); the map is before it.
+        self.portal = map.split_once('#').map(|(_, portal)| portal.to_string()).unwrap_or_default();
         // The local player's pawn and inventory travel with them (GameState, errand items, money).
         let carry = crate::travel::capture(&self.world.vm, self.player_controller);
-        // Drop old level's objects and subsystem caches BEFORE opening the new map so both maps
+        // Drop old level's objects and subsystem caches BEFORE loading the new map so both levels
         // and collision BVHs never overlap at peak RAM on mobile devices.
         let vm = &mut self.world.vm;
         // Keeps class-default subobjects (created lazily, possibly during the level) valid.
@@ -360,8 +371,6 @@ impl Game {
             self.host.lib.trim_large_cache(0);
         }
         boot_lap(t0, "travel: old level dropped");
-        let Ok(pkg) = upkg::Package::open(&map_path) else { return false };
-        boot_lap(t0, "travel: package opened");
         let pkg = std::sync::Arc::new(pkg);
         if !cfg!(target_os = "ios") {
             crate::physics::prefetch(self.world.library(), pkg.clone());

@@ -651,6 +651,11 @@ pub struct Vm {
     pub(crate) tick_slots: Rc<Vec<Option<[usize; 4]>>>,
     /// Per class: true when an actor outside any state has no Tick to run (see `tick_actor`).
     pub(crate) tick_noop: Vec<Option<bool>>,
+    /// The world holds the people the AI drives: they, their controllers and what they carry are
+    /// not ticked (see [`Vm::is_held`]). Never saved, so it ends with the host's say-so alone.
+    pub frozen_ai: bool,
+    /// Per class: what `frozen_ai` does to its actors.
+    pub(crate) hold_kinds: std::cell::RefCell<Vec<Option<state::Hold>>>,
     pub(crate) object_slot_cache: Rc<Vec<Vec<usize>>>,
     pub missing_native_policy: MissingNativePolicy,
     /// Unimplemented natives encountered, keyed `"Class.Function"`, with call counts.
@@ -718,6 +723,8 @@ impl Vm {
             profile_events: HashMap::new(),
             tick_slots: Rc::new(Vec::new()),
             tick_noop: Vec::new(),
+            frozen_ai: false,
+            hold_kinds: Default::default(),
             object_slot_cache: Rc::new(Vec::new()),
             missing_native_policy: MissingNativePolicy::Strict,
             missing_natives: HashMap::new(),

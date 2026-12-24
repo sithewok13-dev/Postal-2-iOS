@@ -6,8 +6,10 @@
 //!   losing focus (Alt+Tab) release it. `P2GAME_NO_GRAB=1` disables the lock.
 //! - Quit: the `exit` / `quit` console command (main menu Exit, Quit to desktop) sets
 //!   [`p2game::host::quit_requested`]; this closes the app (window, audio, process).
+//! - iOS: opens the sound again after a call, Siri or coming back from the background.
 
 use crate::ui::UiInput;
+use bevy::ecs::system::NonSendMarker;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 
@@ -16,10 +18,14 @@ pub(crate) struct CursorPlugin;
 impl Plugin for CursorPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Last, (quit_on_request, cursor_lock));
+        #[cfg(target_os = "ios")]
+        app.add_systems(Last, restart_sound);
     }
 }
 
-fn quit_on_request(mut exit: MessageWriter<AppExit>, mut sent: Local<bool>, mut windows: Query<&mut CursorOptions, With<PrimaryWindow>>) {
+// NonSendMarker: the sound output belongs to the main thread.
+#[cfg_attr(target_os = "ios", allow(unused_mut, unused_variables))]
+fn quit_on_request(_main: NonSendMarker, mut exit: MessageWriter<AppExit>, mut sent: Local<bool>, mut windows: Query<&mut CursorOptions, With<PrimaryWindow>>) {
     if !*sent && p2game::host::quit_requested() {
         *sent = true;
         crate::perflog::report("quit: exit requested by script, closing");
@@ -28,7 +34,28 @@ fn quit_on_request(mut exit: MessageWriter<AppExit>, mut sent: Local<bool>, mut 
             cur.visible = true;
         }
         release_os_clip();
+        // winit cannot end the app loop on iOS.
+        #[cfg(target_os = "ios")]
+        {
+            p2game::audio::shutdown_device();
+            std::process::exit(0);
+        }
+        #[cfg(not(target_os = "ios"))]
         exit.write(AppExit::Success);
+    }
+}
+
+/// One interruption can report several times, so this waits for the last one.
+#[cfg(target_os = "ios")]
+fn restart_sound(_main: NonSendMarker, time: Res<Time<Real>>, mut due: Local<Option<f32>>) {
+    if crate::perflog::take_audio_restart() {
+        *due = Some(0.3);
+    }
+    let Some(left) = due.as_mut() else { return };
+    *left -= time.delta_secs();
+    if *left <= 0.0 {
+        *due = None;
+        p2game::audio::reopen_device();
     }
 }
 

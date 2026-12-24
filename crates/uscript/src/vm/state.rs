@@ -122,6 +122,16 @@ pub struct Latent {
     pub elapsed: f32,
 }
 
+/// How `Vm::frozen_ai` treats a class (see [`Vm::is_held`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Hold {
+    Never,
+    Controller,
+    Pawn,
+    /// Held with the pawn that owns it: its weapon would go on firing.
+    Carried,
+}
+
 impl Vm {
     fn state_data(&self, f: FieldId) -> Option<&StateData> {
         match self.obj_of(f)? {
@@ -620,6 +630,48 @@ impl Vm {
         self.tick_slots.clone()
     }
 
+    fn hold_kind(&self, obj: ObjId) -> Hold {
+        // Asked for every actor every frame: class names are compared once per class.
+        let class = self.objects[obj].class;
+        let mut kinds = self.hold_kinds.borrow_mut();
+        if kinds.len() <= class {
+            kinds.resize(class + 1, None);
+        }
+        *kinds[class].get_or_insert_with(|| {
+            let is = |n: &str| self.class_is_a(class, n);
+            if is("AIController") {
+                Hold::Controller
+            } else if is("Pawn") {
+                Hold::Pawn
+            } else if is("Inventory") {
+                Hold::Carried
+            } else {
+                Hold::Never
+            }
+        })
+    }
+
+    /// Whether [`Vm::frozen_ai`] holds this actor still: a living pawn an AIController drives, that
+    /// controller, or what the pawn carries. The dead are left alone, so bodies still fall.
+    pub fn is_held(&self, obj: ObjId) -> bool {
+        let live = |o: &ObjId| self.objects.get(*o).is_some_and(|x| !x.deleted);
+        if !self.frozen_ai || !live(&obj) {
+            return false;
+        }
+        let link = |o: ObjId, name: &str| self.get_prop(o, name).and_then(|v| v.as_obj()).filter(live);
+        let pawn = match self.hold_kind(obj) {
+            Hold::Never => None,
+            Hold::Controller => link(obj, "Pawn"),
+            Hold::Pawn => Some(obj),
+            Hold::Carried => link(obj, "Owner"),
+        };
+        pawn.is_some_and(|p| {
+            self.hold_kind(p) == Hold::Pawn
+                && self.get_prop(p, "Health").is_some_and(|h| h.as_float() > 0.0)
+                && link(p, "Controller").is_some_and(|c| self.hold_kind(c) == Hold::Controller)
+        })
+    }
+
     /// One world frame: advances `Level.TimeSeconds`, ticks every live actor in spawn order and
     /// then clears references to actors destroyed during the frame.
     pub fn tick_world(&mut self, dt: f32) {
@@ -630,7 +682,9 @@ impl Vm {
         }
         let list = self.actors.clone();
         for a in list {
-            self.tick_actor(a, dt);
+            if !self.is_held(a) {
+                self.tick_actor(a, dt);
+            }
         }
         self.cleanup_destroyed();
     }

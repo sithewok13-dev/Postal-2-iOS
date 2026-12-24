@@ -678,6 +678,10 @@ impl PhysHost {
             let mut b = self.bridge.borrow_mut();
             let m0 = w.moved_count();
             b.pull_dynamic(vm, &mut w);
+            w.held.clear();
+            if vm.frozen_ai {
+                w.held.extend(vm.actors.iter().filter(|&&a| vm.is_held(a)).filter_map(|&a| b.phys(a)));
+            }
             self.pull_relinks.set(self.pull_relinks.get() + (w.moved_count() - m0) as u64);
             t2 = std::time::Instant::now();
             w.tick(dt);

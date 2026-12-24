@@ -38,7 +38,7 @@ impl PhysWorld {
         let ids = self.ids();
         let (movers, rest): (Vec<ActorId>, Vec<ActorId>) = ids.into_iter().partition(|&i| self.get(i).is_some_and(|a| a.physics == Physics::MovingBrush));
         for id in movers.into_iter().chain(rest) {
-            if self.get(id).is_some() {
+            if self.get(id).is_some_and(|a| a.physics == Physics::Falling || !self.held.contains(&id)) {
                 self.tick_actor(id, dt);
             }
         }

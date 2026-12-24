@@ -42,6 +42,7 @@ use crate::boot::Game;
 use crate::host::GameHost;
 use crate::level::{Level, LevelStats};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use upkg::writer::{Bytes, PackageWriter, RF_HAS_STACK, RF_LOAD, T_ARRAY, T_BOOL, T_BYTE, T_FLOAT, T_INT, T_NAME, T_OBJECT, T_STR, T_STRUCT, raw_ref, write_none, write_tag};
@@ -886,6 +887,29 @@ fn install_loaded_level(game: &mut Game, lv: Level, map_pkg: Option<std::sync::A
 // ---------------------------------------------------------------------------------------------
 // Slots, console commands
 
+/// Writes files that belong together. Each goes to a temporary first and all are renamed at the
+/// end, so a full disk or the app being killed half way leaves the old ones as they were.
+fn write_files(files: &[(&Path, &[u8])]) -> std::io::Result<()> {
+    let tmp = |p: &Path| {
+        let mut name = p.as_os_str().to_os_string();
+        name.push(".tmp");
+        PathBuf::from(name)
+    };
+    let write = || {
+        for (path, bytes) in files {
+            let mut f = std::fs::File::create(tmp(path))?;
+            f.write_all(bytes)?;
+            f.sync_all()?;
+        }
+        files.iter().try_for_each(|(path, _)| std::fs::rename(tmp(path), path))
+    };
+    let done = write();
+    if done.is_err() {
+        files.iter().for_each(|(path, _)| drop(std::fs::remove_file(tmp(path))));
+    }
+    done
+}
+
 /// Saves the current level into `slot` of `dir` (package + sidecar + slot ini line).
 pub fn save_slot(game: &Game, dir: &Path, slot: i32, slot_name: &str) -> std::io::Result<SaveStats> {
     let t0 = std::time::Instant::now();
@@ -898,8 +922,7 @@ pub fn save_slot(game: &Game, dir: &Path, slot: i32, slot_name: &str) -> std::io
         eprintln!("save verify: package {} ({} vs {} bytes), sidecar {}", if b2 == bytes { "IDENTICAL" } else { "DIFFERENT" }, bytes.len(), b2.len(), if s2 == sidecar { "IDENTICAL" } else { "DIFFERENT" });
     }
     let path = slot_path(dir, slot);
-    std::fs::write(&path, bytes)?;
-    std::fs::write(path.with_extension("p2r"), sidecar)?;
+    write_files(&[(&path, &bytes), (&path.with_extension("p2r"), sidecar.as_ref())])?;
     let t2 = t0.elapsed();
     write_slot_info(dir, slot, slot_name, game);
     if std::env::var_os("P2GAME_BOOT_TIMING").is_some() {
@@ -941,7 +964,9 @@ fn write_slot_info(dir: &Path, slot: i32, name: &str, game: &Game) {
         text += &p2save::format_slot(s);
         text += "\r\n";
     }
-    std::fs::write(ini, text).ok();
+    if let Err(e) = write_files(&[(&ini, text.as_bytes())]) {
+        eprintln!("save: {}: {e}", ini.display());
+    }
 }
 
 fn game_state_day(game: &Game) -> i32 {
@@ -1227,5 +1252,21 @@ mod tests {
     fn time_format() {
         assert_eq!(format_time(1755094169), "2025-08-13 : 14:09");
         assert_eq!(format_time(0), "1970-01-01 : 00:00");
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_old_files() {
+        let dir = std::env::temp_dir().join(format!("p2save_write_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("Save1.usa"), dir.join("Save1.p2r"));
+        write_files(&[(&a, b"old"), (&b, b"old side")]).unwrap();
+        write_files(&[(&a, b"new"), (&b, b"new side")]).unwrap();
+        assert_eq!((std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap()), (b"new".to_vec(), b"new side".to_vec()));
+        // The second file cannot be written: the first one must not change either.
+        assert!(write_files(&[(&a, b"bad"), (&dir.join("none/Save1.p2r"), b"bad")]).is_err());
+        assert_eq!(std::fs::read(&a).unwrap(), b"new");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no temporaries left");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

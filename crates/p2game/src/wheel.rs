@@ -106,13 +106,21 @@ pub(crate) fn select(vm: &mut Vm, pc: ObjId, w: ObjId) {
     }
     if !coming(vm) {
         how = "direct";
+        let before = obj(vm, pawn, "PendingWeapon");
         vm.set_prop(pawn, "PendingWeapon", Value::Object(Some(w)));
         let r = match obj(vm, pawn, "Weapon") {
             Some(held) => vm.call_event(held, "PutDown", vec![]),
             None => vm.call_event(pawn, "ChangedWeapon", vec![]),
         };
-        if let Err(e) = r {
-            vm.record_error("wheel PutDown", &e);
+        let refused = match r {
+            Ok(v) => v.is_some_and(|v| matches!(v, Value::Bool(false))),
+            Err(e) => {
+                vm.record_error("wheel PutDown", &e);
+                true
+            }
+        };
+        if refused {
+            vm.set_prop(pawn, "PendingWeapon", Value::Object(before));
         }
     }
     crate::perflog::report(&format!("wheel: {} ({place}) {how} -> {}", class_name(vm, w), if coming(vm) { "ok" } else { "refused" }));

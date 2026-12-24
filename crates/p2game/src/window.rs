@@ -108,6 +108,10 @@ pub(crate) struct Sim {
     pub(crate) game: Game,
     driven: Vec<Driven>,
     pub(crate) paused: bool,
+    /// Speed of the world: 1, or less in slow motion.
+    pub(crate) speed: f32,
+    /// The current level came from a save.
+    pub(crate) from_save: bool,
     pub(crate) frames: u64,
     /// Script frames ticked in the current level (reset to 0 on every travel/save load).
     level_frames: u64,
@@ -225,7 +229,7 @@ pub fn run(cfg: BootConfig, args: Args) {
     game.begin_play(&options);
     game.drain_log(false);
     println!("begin play done: {} live actors, GameInfo {} ({:.2} s since boot)", game.live_actors(), game.game_class, boot_secs());
-    let mut sim = Sim { game, driven: Vec::new(), paused: false, frames: 0, level_frames: 0, travelling: false, moved_total: 0, rigs: Default::default(), dynmesh: Default::default(), on_travel: Vec::new(), reload: true, loaded_save: false, merge: None, merged: Vec::new(), merged_check: 0 };
+    let mut sim = Sim { game, driven: Vec::new(), paused: false, speed: 1.0, from_save: false, frames: 0, level_frames: 0, travelling: false, moved_total: 0, rigs: Default::default(), dynmesh: Default::default(), on_travel: Vec::new(), reload: true, loaded_save: false, merge: None, merged: Vec::new(), merged_check: 0 };
 
     let mut app = App::new();
     let t_plugins = std::time::Instant::now();
@@ -302,7 +306,7 @@ pub fn run(cfg: BootConfig, args: Args) {
             Update,
             (
                 (load_scene, tag_level_entities, tick_script, travel, merge_statics, crate::ui::ui_frame, spawn_rigs, sync_transforms, dyn_meshes, pose_rigs, crate::ui::hide_own_body, frame_npc, fly_camera, crate::ui::follow_player, crate::cinema_view::apply_cinema_view, cam_override).chain(),
-                (crate::zone_fog::zone_fog, crate::debug::update_overlay, report, capture, mesh_census, perf_hide).chain(),
+                (fx_clock, clear_notices, crate::zone_fog::zone_fog, crate::debug::update_overlay, report, capture, mesh_census, perf_hide).chain(),
             )
                 .chain(),
         )
@@ -460,6 +464,40 @@ fn tag_level_entities(
 #[derive(Component)]
 struct LoadingScreen;
 
+/// A line of text on the screen for a few seconds.
+#[derive(Component)]
+struct Notice(Timer);
+
+fn notice(commands: &mut Commands, text: &str) {
+    commands
+        .spawn((
+            Notice(Timer::from_seconds(6.0, TimerMode::Once)),
+            Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), top: Val::Percent(30.0), justify_content: JustifyContent::Center, ..default() },
+            GlobalZIndex(i32::MAX - 1),
+        ))
+        .with_child((Text::new(text), TextFont { font_size: bevy::text::FontSize::Px(16.0), ..default() }, TextColor(Color::WHITE), TextShadow::default()));
+}
+
+fn clear_notices(mut commands: Commands, time: Res<Time>, mut notices: Query<(Entity, &mut Notice)>) {
+    // (only the latest: they share one place)
+    let latest = notices.iter().map(|(_, n)| n.0.elapsed()).min();
+    for (e, mut n) in &mut notices {
+        if Some(n.0.elapsed()) > latest || n.0.tick(time.delta()).is_finished() {
+            if let Ok(mut ec) = commands.get_entity(e) {
+                ec.despawn();
+            }
+        }
+    }
+}
+
+/// Particles run on Bevy's clock: they hold still and slow down with the world.
+fn fx_clock(sim: NonSend<Sim>, ui: Res<crate::ui::UiInput>, mut clock: ResMut<p2fx::FxClock>) {
+    let vm = &sim.game.world.vm;
+    let paused = vm.level.and_then(|l| vm.get_prop(l, "Pauser")).and_then(|v| v.as_obj()).is_some();
+    clock.paused = sim.paused || ui.frozen || paused;
+    clock.speed = sim.speed;
+}
+
 /// Handles a travel request from script: despawns the level's entities, boots the new map and
 /// schedules a scene rebuild.
 #[allow(clippy::too_many_arguments)]
@@ -526,6 +564,13 @@ fn travel(
     if pending.is_none() {
         let Some((map, opts)) = sim.game.take_travel() else { return };
         let is_level = !map.split('#').next().unwrap_or("").is_empty();
+        if let Some(problem) = is_level.then(|| sim.game.map_problem(&map)).flatten() {
+            crate::perflog::report(&format!("travel to {map}{opts} refused: {problem}"));
+            // (the refused trip's say on whether the inventory comes along is not the next one's)
+            p2game::travel::set_carry_items(true);
+            notice(&mut commands, &problem);
+            return;
+        }
         if is_level {
             // The original keeps the last game frame on screen while LoadMap blocks and draws its
             // level-loading progress bar over it: a thin red bar centred near the bottom
@@ -604,7 +649,13 @@ fn travel(
         crate::perflog::report(&format!("travel: pre-load trim{}", crate::perflog::mem_tag()));
     }
     if !sim.game.travel(&map, &opts) {
+        // (gone since it was asked for: the level is still there, only its scene was dropped)
         crate::perflog::report(&format!("travel to {map} failed: map not found"));
+        drop_level_entities(&mut commands, &level, &vm_rigs);
+        sim.driven.clear();
+        sim.merge = None;
+        sim.rigs.clear();
+        sim.reload = true;
         return;
     }
     println!("load: travel boot {:.2} s", t_travel.elapsed().as_secs_f32());
@@ -618,6 +669,7 @@ fn travel(
     sim.merge = None;
     sim.rigs.clear();
     sim.level_frames = 0;
+    sim.from_save = false;
     sim.reload = true;
     for f in sim.on_travel.iter_mut() {
         f(&mut sim.game);
@@ -842,7 +894,7 @@ fn tick_script(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, ui: Res<crate::
         return;
     }
     // Clamp long frames (asset upload stalls) the way the engine caps its tick delta.
-    let dt = time.delta_secs().clamp(0.0, 0.2);
+    let dt = time.delta_secs().clamp(0.0, 0.2) * sim.speed;
     let t_tick = std::time::Instant::now();
     sim.game.tick(dt);
     if let Some(lim) = crate::envflags::get("P2GAME_SPIKES").and_then(|s| s.parse::<f64>().ok()) {
@@ -863,6 +915,7 @@ fn tick_script(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, ui: Res<crate::
         }
         if l.starts_with("LoadGame") && !l.contains("failed") {
             sim.loaded_save = true;
+            sim.from_save = true;
         }
     }
     sim.frames += 1;

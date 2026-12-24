@@ -155,7 +155,10 @@ pub(crate) fn initial_window(vm: &mut Vm, title: String) -> Window {
         w.resizable = false;
         w.mode = WindowMode::BorderlessFullscreen(MonitorSelection::Primary);
         w.recognize_rotation_gesture = false;
-        w.prefers_home_indicator_hidden = true;
+        // The first swipe from an edge only shows the system's grabber. iOS ignores this along the
+        // bottom while the home indicator is set to hide itself.
+        w.preferred_screen_edges_deferring_system_gestures = bevy::window::ScreenEdge::All;
+        w.prefers_home_indicator_hidden = false;
         w.prefers_status_bar_hidden = true;
         v.mode = Mode::Borderless;
         v.dirty = false;

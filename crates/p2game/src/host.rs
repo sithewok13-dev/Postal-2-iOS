@@ -455,6 +455,10 @@ impl GameHost {
                     m.remove(&a);
                     continue;
                 }
+                // (their AnimEnd would have script start the next one)
+                if vm.is_held(a) {
+                    continue;
+                }
                 let Some(x) = m.get_mut(&a) else { continue };
                 let mut ev: Vec<AnimEvent> = Vec::new();
                 x.inst.tick(dt, &mut ev);

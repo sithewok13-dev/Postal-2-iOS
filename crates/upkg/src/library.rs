@@ -78,6 +78,14 @@ impl Library {
         self.files.len()
     }
 
+    /// The packages of the Sounds folder, by name (lower case) in order.
+    pub fn sound_packages(&self) -> Vec<(String, PathBuf)> {
+        let in_sounds = |p: &Path| p.parent().and_then(|d| d.file_name()).is_some_and(|d| d.eq_ignore_ascii_case("Sounds"));
+        let mut v: Vec<_> = self.files.iter().filter(|(_, p)| in_sounds(p)).map(|(n, p)| (n.clone(), p.clone())).collect();
+        v.sort();
+        v
+    }
+
     /// Path of a map by name ("Junkyard") or a direct path.
     pub fn map_path(&self, name: &str) -> Option<PathBuf> {
         let p = Path::new(name);

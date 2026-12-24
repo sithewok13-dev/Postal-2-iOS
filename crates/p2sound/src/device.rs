@@ -59,10 +59,20 @@ impl AudioOutput {
     /// Opens the default output device and starts pulling from a new engine running at the
     /// device's sample rate.
     pub fn open() -> Result<Self, String> {
+        Self::open_on(None)
+    }
+
+    /// Opens the device again for an engine that is already playing. The mixer resamples if the
+    /// device now runs at another rate than the engine.
+    pub fn reopen(engine: SharedEngine) -> Result<Self, String> {
+        Self::open_on(Some(engine))
+    }
+
+    fn open_on(engine: Option<SharedEngine>) -> Result<Self, String> {
         let mut sink = rodio::DeviceSinkBuilder::open_default_sink().map_err(|e| format!("audio device: {e}"))?;
         sink.log_on_drop(false);
-        let rate = sink.config().sample_rate().get();
-        let engine = Arc::new(Mutex::new(AudioEngine::new(rate)));
+        let engine = engine.unwrap_or_else(|| Arc::new(Mutex::new(AudioEngine::new(sink.config().sample_rate().get()))));
+        let rate = engine.lock().unwrap_or_else(|p| p.into_inner()).rate;
         sink.mixer().add(EngineSource { engine: engine.clone(), buf: Vec::new(), pos: 0, rate });
         Ok(Self { _sink: sink, engine })
     }
