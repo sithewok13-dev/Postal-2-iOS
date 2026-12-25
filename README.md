@@ -16,9 +16,9 @@ This repository contains the port source code. Game data is not included.
 
 - **Move:** the stick appears where your left thumb lands (the right one with SWAP on). It walks; push it up onto the arrows above it to run.
 - **Look:** drag anywhere else. A drag that starts on FIRE or a button around it looks too.
-- **The game's icons at the top are buttons:** weapon (tap for the next; slide from it for the weapon wheel and lift on a weapon, or hold it and tap one), item (tap to use it, hold for the next one) and heart (tap to heal).
-- **CHEAT (the Dude's face at the top):** hold for god mode, all weapons and endless ammo; hold again to end them. Tap for more: noclip, ignored, slow motion, low gravity, freeze people and third person. These end with the level. All weapons, ammo, medkits and body armor can also be had one at a time. GO TO A DAY OR LEVEL lists the days and the installed maps. CONSOLE is the game's console, for typing codes.
-- **CAMERA (beside MAP):** tap for a photo without controls or HUD, hold for a selfie, slide sideways and hold for a burst, slide down to stop the world and fly round it (X goes back). Pictures go to Photos.
+- **The game's icons at the top left are buttons:** weapon (tap for the next; slide from it for the weapon wheel and lift on a weapon, or hold it and tap one), item (tap to use it, hold for the next one) and heart (tap to heal).
+- **CHEAT (right of the camera):** hold for god mode, all weapons and endless ammo; hold again to end them. Tap for more: noclip, ignored, slow motion, low gravity, freeze people and third person. These end with the level. All weapons, ammo, medkits and body armor can also be had one at a time. GO TO A DAY OR LEVEL lists the days and the installed maps. CONSOLE is the game's console, for typing codes.
+- **CAMERA (top middle):** tap for a photo without controls or HUD, hold for a selfie, slide sideways and hold for a burst, slide down to stop the world and fly round it (X goes back). Pictures go to Photos.
 - **Scenes and screens:** tap to skip the ones the game lets you skip. On the map, a tap finishes the writing and the next one closes it.
 - **SAVE / LOAD:** tap for the game's own save or load page. Hold for a moment (a ring fills) to quick save or quick load. Slide off to cancel.
 - **MENU:** tap for the game menu. Hold for the tray:

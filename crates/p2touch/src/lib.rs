@@ -487,13 +487,14 @@ impl Layout {
         }
         let row = s.top_row();
         let mid = s.w * 0.5;
-        // From the right: MENU, LOAD, SAVE, then the game's icons (heart, item, weapon). MAP and
-        // CAMERA are on the left, CHEAT in the middle.
+        // From the left: MAP and the game's icons (weapon, item, heart). CAMERA in the middle, CHEAT
+        // beside it. On the right: SAVE, LOAD, MENU.
         let from_right = |i: f32| (right - TOP_R - i * TOP_STEP, row);
-        let icon = |i: usize| (from_right(2.0).0 - ICON_STEP * (3 - i) as f32, s.top + MARGIN + ICON_R);
+        let icon = |i: usize| (left + TOP_R + ICON_STEP * (i + 1) as f32, s.top + MARGIN + ICON_R);
+        let camera = mid.max(icon(2).0 + ICON_STEP);
         let top = [
             (Action::Map, (left + TOP_R, row), true),
-            (Action::Camera, (left + TOP_R + TOP_STEP, row), true),
+            (Action::Camera, (camera, row), true),
             (Action::QuickSave, from_right(2.0), true),
             (Action::QuickLoad, from_right(1.0), true),
             (Action::Pause, from_right(0.0), true),
@@ -514,7 +515,7 @@ impl Layout {
         };
         let mut buttons: Vec<Button> = cluster.iter().map(|&(a, c, r)| button(a, c, r, true)).collect();
         buttons.extend(Action::ICONS.iter().enumerate().map(|(i, &a)| button(a, icon(i), ICON_R, true)));
-        buttons.push(button(Action::Cheat, (mid.min(icon(0).0 - ICON_STEP), icon(0).1), ICON_R, true));
+        buttons.push(button(Action::Cheat, (camera + ICON_STEP, icon(0).1), ICON_R, true));
         buttons.extend(top.iter().map(|&(a, c, v)| button(a, c, TOP_R, v)));
         Layout { look_sensitivity: 1.0, always_run: false, fps: false, cheat: true, fade: 1.0, max_fps: 60, gyro: Gyro::Off, gyro_speed: 1.5, swap: false, buttons }
     }
