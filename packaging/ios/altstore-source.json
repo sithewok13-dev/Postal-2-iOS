@@ -17,14 +17,31 @@
       "tintColor": "#b3121b",
       "category": "games",
       "screenshots": [],
-      "versions": [],
+      "versions": [
+        {
+          "version": "0.1.0",
+          "buildVersion": "8",
+          "marketingVersion": "build 8",
+          "date": "2026-12-25T20:28:17Z",
+          "localizedDescription": "Build 8 · 2026-12-25: the newest build, rebuilt on every change.\n\nGuide and bug reports: https://github.com/sithewok13-dev/Postal-2-iOS#readme",
+          "downloadURL": "https://github.com/sithewok13-dev/Postal-2-iOS/releases/download/ios-latest/Postal2-iOS-unsigned.ipa",
+          "size": 38236046,
+          "sha256": "6c0ace36479722bad5a8e883c6ac8ccbcc20d016eb4aa80712de7110eb301f9d",
+          "minOSVersion": "16.0"
+        }
+      ],
       "appPermissions": {
         "entitlements": [],
         "privacy": {
           "NSMotionUsageDescription": "Aim by turning the phone, when GYRO is on.",
           "NSPhotoLibraryAddUsageDescription": "Save the pictures you take with CAMERA."
         }
-      }
+      },
+      "version": "0.1.0",
+      "versionDate": "2026-12-25T20:28:17Z",
+      "versionDescription": "Build 8 · 2026-12-25: the newest build, rebuilt on every change.\n\nGuide and bug reports: https://github.com/sithewok13-dev/Postal-2-iOS#readme",
+      "downloadURL": "https://github.com/sithewok13-dev/Postal-2-iOS/releases/download/ios-latest/Postal2-iOS-unsigned.ipa",
+      "size": 38236046
     }
   ],
   "news": []
