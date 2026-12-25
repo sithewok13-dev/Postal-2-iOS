@@ -24,10 +24,10 @@ use bevy::input::touch::Touches;
 use bevy::prelude::*;
 use p2input::bevy_map::InputEvent;
 use p2input::{Action as KeyAction, Key};
-use p2touch::{Action, Aim, Button, CheatMenu, Gyro, Layout, Screen, Wheel};
+use p2touch::{Action, Aim, Button, ButtonsPanel, CheatMenu, EditBar, Gyro, Layout, Screen, Slider, Wheel};
 
 use crate::camera::Slid;
-use crate::cheats::Switch;
+use crate::cheats::{Gift, Switch};
 use crate::wheel::Weapon;
 
 /// The walk key's names in the game's bindings (`Shift=Walking`).
@@ -56,11 +56,21 @@ const GRACE_SECS: f32 = 0.4;
 const TOAST_SECS: f32 = 1.8;
 
 #[derive(Clone, Copy, PartialEq)]
+enum PanelPart {
+    Opacity,
+    MoveSize,
+    /// Between them: nothing.
+    Glass,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 enum Zone {
     MenuBack,
     Menu,
     Button(Action),
     Tray(Action),
+    /// BUTTONS' panel.
+    Panel(PanelPart),
     Stick,
     Look,
     /// Anywhere, during a scene that can be skipped.
@@ -179,13 +189,13 @@ struct Stick {
     running: bool,
 }
 
-/// Editor toolbar: label and centre x (fraction of the screen's width).
+/// The editor's round buttons.
 const ED_R: f32 = 22.0;
-const RESET_SECS: f32 = 0.6;
-const ED_BAR: [(&str, f32); 5] = [("-", 0.30), ("+", 0.40), ("RESET", 0.50), ("HIDE", 0.60), ("DONE", 0.70)];
+const RESET_SECS: f32 = 0.5;
+const ED_BAR: [&str; EditBar::BUTTONS] = ["ALL", "HIDE", "RESET", "DONE"];
 
 fn bar_pos(i: usize, s: &Screen) -> Vec2 {
-    Vec2::new(ED_BAR[i].1 * s.w, s.top_row() + p2touch::TOP_R + 14.0 + ED_R)
+    EditBar::new(s).button(i).into()
 }
 
 struct PendingTap {
@@ -208,6 +218,8 @@ pub(crate) struct OpenCheats {
     pub geo: CheatMenu,
     /// The finger on a row, which acts when it lifts there.
     pub finger: Option<(u64, usize)>,
+    /// How the last thing taken went, in place of the title.
+    pub said: Option<String>,
 }
 
 /// What CHEAT asks of the game.
@@ -218,6 +230,7 @@ pub(crate) enum CheatAsk {
     Switch(Switch),
     /// The button was hidden: everything off.
     Off,
+    Gift(Gift),
 }
 
 #[derive(Resource)]
@@ -235,12 +248,16 @@ pub(crate) struct TouchCtl {
     selected: Option<Action>,
     /// The finger moving a button in the editor, and where it was last.
     drag: Option<(u64, Action, Vec2)>,
+    /// The finger on the editor's SIZE.
+    sizing: Option<u64>,
     /// RESET held: the finger, and for how long.
     reset: Option<(u64, f32)>,
     /// The button tapped last in the editor, and how long ago: again, and it goes back.
     tapped: Option<(Action, f32)>,
     /// MENU's tray is open.
     tray: bool,
+    /// BUTTONS' panel is open under it.
+    panel: bool,
     /// Keys tapped this frame: down for it, up at the next.
     taps: Vec<Key>,
     /// Keys the game was told are down. Every frame ends by making them the ones held by fingers
@@ -272,7 +289,7 @@ pub(crate) struct TouchCtl {
     pub(crate) levels: crate::levels::Levels,
     pub(crate) resume: crate::resume::Offer,
     pub(crate) cheat_ask: Option<CheatAsk>,
-    /// KEYS was tapped (see `keyboard`).
+    /// CONSOLE in CHEAT's menu was tapped (see `keyboard`).
     pub(crate) want_keys: bool,
     pub(crate) camera: crate::camera::Camera,
     pub(crate) keys: crate::keyboard::Keyboard,
@@ -351,8 +368,10 @@ impl TouchCtl {
             selected: None,
             drag: None,
             reset: None,
+            sizing: None,
             tapped: None,
             tray: false,
+            panel: false,
             taps: Vec::new(),
             down: Vec::new(),
             page: None,
@@ -532,11 +551,17 @@ impl TouchCtl {
         if let Some(t) = touches.get_released(id).filter(|_| touches.just_released(id)) {
             m.finger = None;
             if m.geo.row_at(t.position().x, t.position().y) == Some(row) {
-                match Switch::ALL.get(row) {
-                    Some(s) => self.cheat_ask = Some(CheatAsk::Switch(*s)),
-                    None => {
-                        self.cheat_menu = None;
+                let under = row.checked_sub(Switch::ALL.len());
+                if let Some(s) = Switch::ALL.get(row) {
+                    self.cheat_ask = Some(CheatAsk::Switch(*s));
+                } else if let Some(g) = under.and_then(|i| Gift::ALL.get(i)) {
+                    self.cheat_ask = Some(CheatAsk::Gift(*g));
+                } else {
+                    self.cheat_menu = None;
+                    if under == Some(Gift::ALL.len()) {
                         self.levels.ask();
+                    } else {
+                        self.want_keys = true;
                     }
                 }
                 buzz(0);
@@ -561,20 +586,56 @@ impl TouchCtl {
                 self.layout.max_fps = if self.layout.max_fps > 60 { 60 } else { 120 };
                 self.say(if self.layout.max_fps > 60 { "120 FPS: smoother, uses more battery" } else { "60 FPS: cooler, uses less battery" });
             }
+            Action::Buttons => {
+                self.panel = false;
+                self.layout.fade = 1.0;
+                self.buttons_back();
+                self.say("Full opacity, every button back");
+            }
             _ => return,
         }
         self.save_layout();
         buzz(1);
     }
 
+    /// Every button in its normal place and size. The settings stay.
+    fn buttons_back(&mut self) {
+        self.layout.buttons = self.layout.normal(&self.screen).buttons;
+        self.layout.tidy();
+        self.custom = false;
+    }
+
+    fn panel(&self) -> Option<ButtonsPanel> {
+        (self.tray && self.panel).then(|| ButtonsPanel::new(&self.screen))
+    }
+
+    fn panel_part(&self, p: Vec2) -> Option<PanelPart> {
+        let g = self.panel()?;
+        let (x, y, w, h) = g.move_size();
+        if g.opacity().covers(p.x, p.y) {
+            Some(PanelPart::Opacity)
+        } else if (x..=x + w).contains(&p.x) && (y - 2.0..=y + h + 4.0).contains(&p.y) {
+            Some(PanelPart::MoveSize)
+        } else {
+            g.covers(p.x, p.y).then_some(PanelPart::Glass)
+        }
+    }
+
+    /// A finger on OPACITY.
+    fn set_fade(&mut self, x: f32) {
+        let v = ButtonsPanel::new(&self.screen).opacity().value(x);
+        if v != self.layout.fade {
+            self.layout.fade = v;
+            buzz(0);
+        }
+    }
+
     /// A button of MENU's tray.
     fn use_tray(&mut self, a: Action) {
         buzz(0);
         match a {
-            Action::Edit => {
-                self.release_all();
-                self.edit = true;
-                self.selected = None;
+            Action::Buttons => {
+                self.panel = !self.panel;
                 return;
             }
             Action::Cheats => {
@@ -594,7 +655,6 @@ impl TouchCtl {
             }
             Action::Fps => self.layout.fps = !self.layout.fps,
             Action::Look => self.layout.next_look(),
-            Action::Fade => self.layout.next_fade(),
             Action::Gyro => {
                 self.layout.next_gyro();
                 self.say(match self.layout.gyro {
@@ -610,11 +670,6 @@ impl TouchCtl {
                     self.settle(None);
                 }
                 self.say(if self.layout.swap { "Stick right, FIRE left" } else { "Stick left, FIRE right" });
-            }
-            Action::Keys => {
-                self.release_all();
-                self.want_keys = true;
-                return;
             }
             _ => return,
         }
@@ -675,6 +730,16 @@ impl TouchCtl {
                 }
             }
             Zone::Tray(a) if !f.done && self.screen.tray_hit(f.last.x, f.last.y) == Some(a) => self.use_tray(a),
+            Zone::Panel(PanelPart::Opacity) => {
+                self.set_fade(f.last.x);
+                self.save_layout();
+            }
+            Zone::Panel(PanelPart::MoveSize) if self.panel_part(f.last) == Some(PanelPart::MoveSize) => {
+                buzz(0);
+                self.release_all();
+                self.edit = true;
+                self.selected = None;
+            }
             Zone::Button(a @ (Action::QuickSave | Action::QuickLoad)) if !f.done => {
                 self.let_go();
                 self.taps.push(Key::ESCAPE);
@@ -683,7 +748,7 @@ impl TouchCtl {
             }
             Zone::Button(Action::Cheat) if !f.done => {
                 self.release_all();
-                self.cheat_menu = Some(OpenCheats { geo: CheatMenu::new(Switch::ALL.len(), self.layout.button(Action::Cheat), &self.screen), finger: None });
+                self.cheat_menu = Some(OpenCheats { geo: CheatMenu::new(Switch::ALL.len(), self.layout.button(Action::Cheat), &self.screen), finger: None, said: None });
                 buzz(0);
             }
             Zone::Button(a) if a.acts_on_lift() && !f.done => {
@@ -808,14 +873,23 @@ impl TouchCtl {
             self.settle(Some(a));
             self.save_layout();
         }
+        self.stop_sizing();
         self.reset = None;
         self.selected = None;
+    }
+
+    /// SIZE let go: what grew finds room.
+    fn stop_sizing(&mut self) {
+        if self.sizing.take().is_some() {
+            self.settle(self.selected);
+            self.save_layout();
+        }
     }
 
     /// Moves a button (None: each one) clear of the others and the editor's bar.
     fn settle(&mut self, a: Option<Action>) {
         let s = self.screen;
-        let bar: Vec<(f32, f32, f32)> = (0..ED_BAR.len()).map(|i| bar_pos(i, &s)).map(|c| (c.x, c.y, ED_R)).collect();
+        let bar = EditBar::new(&s).circles();
         for b in Action::ALL.into_iter().filter(|b| a.is_none_or(|a| a == *b)) {
             if a.is_some() || self.layout.button(b).is_some_and(|b| b.visible) {
                 self.layout.settle(b, &s, &bar);
@@ -1056,6 +1130,7 @@ pub(crate) fn frame(
             ctl.stick = None;
         }
         let tray = if ctl.tray && !scene { screen.tray_hit(p.x, p.y) } else { None };
+        let panel = if scene { None } else { ctl.panel_part(p) };
         let zone = if ctl.resume.covers(p) {
             Zone::Continue
         } else if menu && (ctl.grace > 0.0 || ctl.page.is_some() || ctl.keys.covers(p, &screen)) {
@@ -1070,6 +1145,8 @@ pub(crate) fn frame(
                 out.mouse = Some((p.x * scale, p.y * scale));
             }
             Zone::Menu
+        } else if let Some(part) = panel {
+            Zone::Panel(part)
         } else if let Some(a) = tray {
             Zone::Tray(a)
         } else if let Some(a) = ctl.layout.hit(p.x, p.y, w, h).filter(|a| (!scene || *a == Action::Pause && !ctl.pad.blind) && (!ctl.camera.frozen() || crate::camera::works_frozen(*a))) {
@@ -1080,7 +1157,11 @@ pub(crate) fn frame(
             ctl.free_zone(p)
         };
         let mut f = Finger { zone, start: p, last: p, age: 0.0, done: false, keys: Vec::new() };
+        if !matches!(zone, Zone::Panel(_) | Zone::Tray(Action::Buttons)) {
+            ctl.panel = false;
+        }
         match zone {
+            Zone::Panel(PanelPart::Opacity) => ctl.set_fade(p.x),
             // A touch off the open tray closes it, and still acts (MENU's only closes it).
             Zone::Button(Action::Pause) => {
                 f.done = ctl.tray;
@@ -1102,6 +1183,7 @@ pub(crate) fn frame(
     let mut held_now: Vec<Action> = Vec::new();
     let mut want_wheel = None;
     let mut tray_held = None;
+    let mut opacity = None;
     let mut froze = false;
     for t in touches.iter() {
         let p = t.position();
@@ -1174,6 +1256,7 @@ pub(crate) fn frame(
                     }
                 }
             }
+            Zone::Panel(PanelPart::Opacity) => opacity = Some(p.x),
             Zone::Tray(a) if !f.done && a.hold_secs().is_some_and(|secs| f.age >= secs) && screen.tray_hit(p.x, p.y) == Some(a) => {
                 f.done = true;
                 tray_held = Some(a);
@@ -1190,6 +1273,9 @@ pub(crate) fn frame(
         ctl.taps.clear();
         buzz(1);
     }
+    if let Some(x) = opacity {
+        ctl.set_fade(x);
+    }
     if let Some(a) = tray_held {
         ctl.hold_tray(a);
     }
@@ -1200,6 +1286,7 @@ pub(crate) fn frame(
         match a {
             Action::Pause => {
                 ctl.tray = true;
+                ctl.panel = false;
                 buzz(0);
             }
             Action::Cheat => {
@@ -1401,29 +1488,44 @@ impl TouchCtl {
 }
 
 /// Layout editor: drag a button to move it, tap it to select it (twice: it goes back), then use the
-/// toolbar to resize or hide it; with none selected, - and + size them all. RESET is held. Nothing
-/// reaches the game while it is on.
+/// bar to size or hide it; with none selected (a tap beside them, or ALL) SIZE is for them all. RESET
+/// is held. Nothing reaches the game while it is on.
 fn edit_frame(ctl: &mut TouchCtl, touches: &Touches, dt: f32) {
     let s = ctl.screen;
     if let Some(t) = ctl.tapped.as_mut() {
         t.1 += dt;
     }
+    let bar = EditBar::new(&s);
+    let size = |ctl: &mut TouchCtl, x: f32| {
+        let v = bar.size().value(x);
+        if (v - ctl.layout.size_of(ctl.selected, &s)).abs() > 0.001 {
+            ctl.layout.set_size(ctl.selected, v, &s);
+            ctl.custom = true;
+        }
+    };
     for t in touches.iter_just_pressed() {
         let p = t.position();
-        if let Some(i) = (0..ED_BAR.len()).find(|&i| p.distance(bar_pos(i, &s)) <= ED_R + p2touch::TOUCH_SLOP) {
+        if bar.size().covers(p.x, p.y) {
+            if ctl.drag.is_none() && ctl.sizing.is_none() {
+                ctl.sizing = Some(t.id());
+                size(ctl, p.x);
+                buzz(0);
+            }
+        } else if let Some(i) = (0..ED_BAR.len()).find(|&i| p.distance(bar_pos(i, &s)) <= ED_R + p2touch::TOUCH_SLOP) {
             buzz(0);
             match i {
-                0 | 1 => {
-                    let percent = ctl.layout.resize(ctl.selected, i == 1, &s);
-                    ctl.settle(ctl.selected);
-                    ctl.say(format!("{} {percent}%", ctl.selected.map_or("ALL".into(), |a| a.label().replace('\n', " "))));
+                0 => {
+                    ctl.stop_sizing();
+                    ctl.selected = None;
+                    continue;
                 }
                 2 => {
                     ctl.reset = Some((t.id(), 0.0));
                     ctl.say("Hold RESET to put every button back");
                     continue;
                 }
-                3 => {
+                1 => {
+                    ctl.stop_sizing();
                     // (never MENU: it is the way back here)
                     let Some(a) = ctl.selected.filter(|a| *a != Action::Pause) else { continue };
                     {
@@ -1445,7 +1547,7 @@ fn edit_frame(ctl: &mut TouchCtl, touches: &Touches, dt: f32) {
             }
             ctl.custom = true;
             ctl.save_layout();
-        } else if ctl.drag.is_none() {
+        } else if !bar.covers(p.x, p.y) && ctl.drag.is_none() && ctl.sizing.is_none() {
             ctl.selected = ctl.layout.hit_any(p.x, p.y, s.w, s.h);
             let again = ctl.tapped.take().filter(|(a, ago)| Some(*a) == ctl.selected && *ago < 0.35);
             if let Some(((a, _), n)) = again.and_then(|t| Some((t, ctl.layout.normal(&s).button(t.0)?.clone()))) {
@@ -1463,14 +1565,22 @@ fn edit_frame(ctl: &mut TouchCtl, touches: &Touches, dt: f32) {
             }
         }
     }
+    if let Some(id) = ctl.sizing {
+        if let Some(t) = touches.get_pressed(id) {
+            size(ctl, t.position().x);
+        } else {
+            if let Some(t) = touches.get_released(id) {
+                size(ctl, t.position().x);
+            }
+            ctl.stop_sizing();
+        }
+    }
     if let Some((id, held)) = ctl.reset {
         let on = touches.get_pressed(id).is_some_and(|t| t.position().distance(bar_pos(2, &s)) <= ED_R + 2.0 * p2touch::TOUCH_SLOP);
         ctl.reset = on.then_some((id, held + dt));
         if on && held + dt >= RESET_SECS {
-            // The places and sizes only: LOOK, RUN and the rest stay.
-            ctl.layout.buttons = ctl.layout.normal(&s).buttons;
-            ctl.layout.tidy();
-            (ctl.reset, ctl.selected, ctl.drag, ctl.custom) = (None, None, None, false);
+            ctl.buttons_back();
+            (ctl.reset, ctl.selected, ctl.drag, ctl.sizing) = (None, None, None, None);
             ctl.save_layout();
             ctl.say("Every button is back");
             buzz(1);
@@ -1495,6 +1605,14 @@ fn edit_frame(ctl: &mut TouchCtl, touches: &Touches, dt: f32) {
 
 // --- On-screen controls (mobile only) ----------------------------------------------------------
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Bars {
+    /// On BUTTONS' panel.
+    Opacity,
+    /// On the editor's bar.
+    Size,
+}
+
 /// What one overlay node draws.
 #[derive(Component, Clone, Copy, PartialEq)]
 pub(crate) enum OverlayPart {
@@ -1504,8 +1622,18 @@ pub(crate) enum OverlayPart {
     RunMarker,
     TrayBack,
     Button(Action),
-    /// Editor toolbar button.
+    /// BUTTONS' panel, and MOVE & SIZE on it.
+    PanelBack,
+    MoveSize,
+    /// The editor's bar, and a round button on it.
+    EditBack,
     Bar(usize),
+    /// What a slider is for, its track, the part of that up to the knob, the knob, and the value.
+    SlideName(Bars),
+    SlideTrack(Bars),
+    SlideFill(Bars),
+    SlideKnob(Bars),
+    SlideValue(Bars),
     MenuBack,
     /// "TAP TO SKIP", during a scene.
     SkipHint,
@@ -1534,12 +1662,15 @@ fn spawn_part(commands: &mut Commands, part: OverlayPart, text: &str, faces: &[H
         justify_content: JustifyContent::Center,
         align_items: AlignItems::Center,
         border: UiRect::all(Val::Px(1.5)),
-        border_radius: BorderRadius::MAX,
+        border_radius: match part {
+            OverlayPart::PanelBack | OverlayPart::MoveSize | OverlayPart::EditBack => BorderRadius::all(Val::Px(12.0)),
+            _ => BorderRadius::MAX,
+        },
         ..default()
     };
     let z = GlobalZIndex(match part {
         OverlayPart::Button(a) if !Action::TRAY.contains(&a) => 1000,
-        OverlayPart::TrayBack => 1001,
+        OverlayPart::TrayBack | OverlayPart::PanelBack | OverlayPart::EditBack => 1001,
         _ => 1002,
     });
     let mut e = commands.spawn((part, z, node, BackgroundColor(Color::NONE), BorderColor::all(Color::NONE), BorderGradient(Vec::new()), Visibility::Hidden));
@@ -1600,6 +1731,19 @@ fn round(centre: Vec2, r: f32, alpha: f32) -> Look {
     Look { centre, size: Vec2::splat(2.0 * r), fill: Color::BLACK.with_alpha(0.28 * alpha), edge: Color::WHITE.with_alpha(0.6 * alpha), hold: 0.0, text: 0.85 * alpha }
 }
 
+/// A plain box, black at this strength.
+fn slab(centre: Vec2, size: Vec2, dark: f32) -> Look {
+    Look { centre, size, fill: Color::BLACK.with_alpha(dark), edge: Color::NONE, hold: 0.0, text: 0.9 }
+}
+
+/// A slider that is on the screen, and what it is at.
+fn slide_of(ctl: &TouchCtl, v: Bars) -> Option<(Slider, f32)> {
+    match v {
+        Bars::Opacity => ctl.panel().map(|g| (g.opacity(), ctl.layout.fade)),
+        Bars::Size => ctl.edit.then(|| (EditBar::new(&ctl.screen).size(), ctl.layout.size_of(ctl.selected, &ctl.screen))),
+    }
+}
+
 /// The part's look, or None when it is hidden.
 fn look_of(ctl: &TouchCtl, part: OverlayPart) -> Option<Look> {
     let s = &ctl.screen;
@@ -1612,7 +1756,7 @@ fn look_of(ctl: &TouchCtl, part: OverlayPart) -> Option<Look> {
     if part == OverlayPart::Toast {
         let (text, left) = ctl.toast.as_ref()?;
         let size = Vec2::new(text.chars().count() as f32 * 7.6 + 26.0, 26.0);
-        let y = if ctl.edit { bar_pos(0, s).y + ED_R } else if ctl.tray { s.tray(0).1 + p2touch::TOP_R } else { s.row_bottom() };
+        let y = if ctl.edit { bar_pos(0, s).y + ED_R } else if let Some(g) = ctl.panel() { g.y + ButtonsPanel::H - 8.0 } else if ctl.tray { s.tray(0).1 + p2touch::TOP_R } else { s.row_bottom() };
         let l = round(Vec2::new(s.w * 0.5, y + 34.0), 13.0, (left / 0.4).min(1.0));
         return (!ctl.menu).then(|| Look { size, fill: Color::BLACK.with_alpha(0.6 * (left / 0.4).min(1.0)), edge: Color::NONE, ..l });
     }
@@ -1656,14 +1800,14 @@ fn look_of(ctl: &TouchCtl, part: OverlayPart) -> Option<Look> {
             let r = p2touch::TOP_R + 6.0;
             Look { centre: (a + b) * 0.5, size: Vec2::new(b.x - a.x + 2.0 * r, 2.0 * r), fill: Color::BLACK.with_alpha(0.45), edge: Color::NONE, hold: 0.0, text: 0.0 }
         }),
-        OverlayPart::Stamp => ctl.tray.then(|| {
+        OverlayPart::Stamp => (ctl.tray && !ctl.panel).then(|| {
             let (a, b) = (s.tray(0), s.tray(Action::TRAY.len() - 1));
             let centre = Vec2::new((a.0 + b.0) * 0.5, a.1 + p2touch::TOP_R + 16.0);
             Look { centre, size: Vec2::new(200.0, 16.0), fill: Color::NONE, edge: Color::NONE, hold: 0.0, text: 0.5 }
         }),
         OverlayPart::Button(a) => {
             if let Some(i) = Action::TRAY.iter().position(|t| *t == a) {
-                let lit = a == Action::Run && ctl.layout.always_run || a == Action::Fps && ctl.layout.fps || a == Action::Cheats && ctl.layout.cheat || a == Action::Gyro && ctl.layout.gyro != Gyro::Off || a == Action::Swap && ctl.layout.swap;
+                let lit = a == Action::Run && ctl.layout.always_run || a == Action::Fps && ctl.layout.fps || a == Action::Cheats && ctl.layout.cheat || a == Action::Gyro && ctl.layout.gyro != Gyro::Off || a == Action::Swap && ctl.layout.swap || a == Action::Buttons && ctl.panel;
                 let mut l = round(s.tray(i).into(), p2touch::TOP_R, 1.0);
                 l.hold = ctl.hold_fill(a);
                 // MENU's finger slid onto it, or a finger of its own.
@@ -1695,8 +1839,27 @@ fn look_of(ctl: &TouchCtl, part: OverlayPart) -> Option<Look> {
         }
         OverlayPart::Bar(i) => ctl.edit.then(|| {
             let hold = ctl.reset.filter(|_| i == 2).map_or(0.0, |r| (r.1 / RESET_SECS).min(1.0));
-            Look { fill: Color::BLACK.with_alpha(0.6), hold, ..round(bar_pos(i, s), ED_R, 1.0) }
+            let edge = if i == 0 && ctl.selected.is_none() { GOLD } else { Color::WHITE.with_alpha(0.6) };
+            Look { fill: Color::BLACK.with_alpha(0.45), edge, hold, ..round(bar_pos(i, s), ED_R, 1.0) }
         }),
+        OverlayPart::EditBack => ctl.edit.then(|| {
+            let e = EditBar::new(s);
+            slab(Vec2::new(e.x + EditBar::W * 0.5, e.y), Vec2::new(EditBar::W, EditBar::H), 0.6)
+        }),
+        OverlayPart::PanelBack => ctl.panel().map(|g| slab(Vec2::new(g.x + ButtonsPanel::W * 0.5, g.y + ButtonsPanel::H * 0.5), Vec2::new(ButtonsPanel::W, ButtonsPanel::H), 0.7)),
+        OverlayPart::MoveSize => ctl.panel().map(|g| {
+            let (x, y, w, h) = g.move_size();
+            let under = ctl.fingers.values().any(|f| f.zone == Zone::Panel(PanelPart::MoveSize) && ctl.panel_part(f.last) == Some(PanelPart::MoveSize));
+            Look { edge: if under { GOLD } else { Color::WHITE.with_alpha(0.5) }, text: 1.0, ..slab(Vec2::new(x + w * 0.5, y + h * 0.5), Vec2::new(w, h), 0.2) }
+        }),
+        OverlayPart::SlideName(v) => slide_of(ctl, v).map(|(l, _)| slab(Vec2::new(l.x - 48.0, l.y), Vec2::new(80.0, 20.0), 0.0)),
+        OverlayPart::SlideValue(v) => slide_of(ctl, v).map(|(l, _)| slab(Vec2::new(l.x + l.w + 36.0, l.y), Vec2::new(44.0, 20.0), 0.0)),
+        OverlayPart::SlideTrack(v) => slide_of(ctl, v).map(|(l, _)| Look { fill: Color::WHITE.with_alpha(0.3), ..slab(Vec2::new(l.x + l.w * 0.5, l.y), Vec2::new(l.w, 4.0), 0.0) }),
+        OverlayPart::SlideFill(v) => slide_of(ctl, v).map(|(l, now)| {
+            let w = (l.at(now) - l.x).max(0.1);
+            Look { fill: GOLD, ..slab(Vec2::new(l.x + w * 0.5, l.y), Vec2::new(w, 4.0), 0.0) }
+        }),
+        OverlayPart::SlideKnob(v) => slide_of(ctl, v).map(|(l, now)| Look { fill: Color::WHITE, ..slab(Vec2::new(l.at(now), l.y), Vec2::splat(22.0), 0.0) }),
         OverlayPart::MenuBack | OverlayPart::SkipHint | OverlayPart::Toast => None,
     }
 }
@@ -1748,7 +1911,18 @@ pub(crate) fn overlay_system(
         for a in Action::ALL {
             spawn_part(&mut commands, OverlayPart::Button(a), if a == Action::Camera { "" } else { a.label() }, faces);
         }
-        for (i, (t, _)) in ED_BAR.iter().enumerate() {
+        for p in [OverlayPart::PanelBack, OverlayPart::EditBack] {
+            spawn_part(&mut commands, p, "", faces);
+        }
+        spawn_part(&mut commands, OverlayPart::MoveSize, "MOVE & SIZE", faces);
+        for v in [Bars::Opacity, Bars::Size] {
+            for p in [OverlayPart::SlideTrack(v), OverlayPart::SlideFill(v), OverlayPart::SlideKnob(v)] {
+                spawn_part(&mut commands, p, "", faces);
+            }
+            spawn_part(&mut commands, OverlayPart::SlideName(v), "OPACITY", faces);
+            spawn_part(&mut commands, OverlayPart::SlideValue(v), "100%", faces);
+        }
+        for (i, t) in ED_BAR.iter().enumerate() {
             spawn_part(&mut commands, OverlayPart::Bar(i), t, faces);
         }
         spawn_part(&mut commands, OverlayPart::MenuBack, "BACK", faces);
@@ -1808,7 +1982,9 @@ pub(crate) fn overlay_system(
             }
         }
         let state = match label.0 {
-            OverlayPart::Button(Action::Fade) => Some(format!("FADE\n{:.0}%", ctl.layout.fade * 100.0)),
+            OverlayPart::SlideName(Bars::Size) => Some(ctl.selected.map_or("ALL".into(), |a| a.label().replace('\n', " "))),
+            OverlayPart::SlideValue(v) => slide_of(&ctl, v).map(|(_, now)| format!("{:.0}%", now * 100.0)),
+            OverlayPart::Bar(1) => Some(if ctl.selected.and_then(|a| ctl.layout.button(a)).is_some_and(|b| !b.visible) { "SHOW" } else { "HIDE" }.into()),
             OverlayPart::Button(Action::Fps) => Some(format!("FPS\n{}", ctl.layout.max_fps)),
             OverlayPart::SkipHint => Some(crate::pad::skip_hint().to_string()),
             OverlayPart::Button(Action::Gyro) => Some(format!("GYRO\n{}", ctl.layout.gyro.name().to_uppercase())),
@@ -1826,7 +2002,7 @@ pub(crate) fn overlay_system(
             }
         }
         let size = bevy::text::FontSize::Px(match label.0 {
-            OverlayPart::Toast => 12.0,
+            OverlayPart::Toast | OverlayPart::MoveSize | OverlayPart::SlideName(_) | OverlayPart::SlideValue(_) => 12.0,
             OverlayPart::Stamp => 10.0,
             OverlayPart::Button(Action::Pause) if ctl.camera.frozen() => 18.0,
             _ => font_for(&text.0, l.size.x),
@@ -2103,6 +2279,10 @@ mod tests {
         r.step(&[(1, Moved, b)]);
         r.step(&[(1, Ended, b)]);
         assert!(r.ctl.cheat_ask.is_none() && r.ctl.cheat_menu.is_some(), "slid off a row");
+        let g = row(&r, Switch::ALL.len() + 2);
+        r.step(&[(1, Started, g)]);
+        r.step(&[(1, Ended, g)]);
+        assert!(r.ctl.cheat_ask.take() == Some(CheatAsk::Gift(Gift::Medkits)) && r.ctl.cheat_menu.is_some(), "stays for more");
         r.step(&[(1, Started, f)]);
         r.step(&[]);
         r.step(&[(1, Ended, f)]);
@@ -2116,7 +2296,7 @@ mod tests {
         let (c, f) = (r.at(Action::Cheat), r.at(Action::Fire));
         r.step(&[(1, Started, c)]);
         r.step(&[(1, Ended, c)]);
-        let b = r.ctl.cheat_menu.as_ref().unwrap().geo.row(Switch::ALL.len());
+        let b = r.ctl.cheat_menu.as_ref().unwrap().geo.row(Switch::ALL.len() + Gift::ALL.len());
         let p = Vec2::new(b.0 + b.2 * 0.8, b.1 + b.3 * 0.5);
         r.step(&[(1, Started, p)]);
         r.step(&[(1, Ended, p)]);
@@ -2311,6 +2491,73 @@ mod tests {
     }
 
     #[test]
+    fn buttons_panel_slides_the_opacity_and_opens_the_editor() {
+        let mut r = Rig::new();
+        r.ctl.tray = true;
+        let b = Vec2::from(r.ctl.screen.tray(0));
+        r.step(&[(1, Started, b)]);
+        r.step(&[(1, Ended, b)]);
+        let g = r.ctl.panel().unwrap();
+        let l = g.opacity();
+        r.step(&[(1, Started, Vec2::new(l.at(0.8), l.y))]);
+        assert_eq!(r.ctl.layout.fade, 0.8);
+        r.step(&[(1, Moved, Vec2::new(l.at(0.35), l.y + 60.0))]);
+        assert_eq!(r.ctl.layout.fade, 0.35, "wherever the finger wanders");
+        r.step(&[(1, Moved, Vec2::ZERO), (1, Ended, Vec2::ZERO)]);
+        assert!(r.ctl.layout.fade == 0.2 && r.ctl.panel().is_some());
+        // Again closes it; so does a touch elsewhere.
+        r.step(&[(1, Started, b)]);
+        r.step(&[(1, Ended, b)]);
+        assert!(r.ctl.tray && r.ctl.panel().is_none());
+        r.ctl.panel = true;
+        let map = r.at(Action::Map);
+        r.ctl.layout.set_position(Action::Map, 0.5, 0.5);
+        r.ctl.custom = true;
+        // Held: everything back.
+        r.step(&[(1, Started, b)]);
+        r.wait(40);
+        r.step(&[(1, Ended, b)]);
+        assert!(r.ctl.layout.fade == 1.0 && !r.ctl.custom && r.at(Action::Map).distance(map) < 1.0 && r.ctl.panel().is_none());
+        r.step(&[(1, Started, b)]);
+        r.step(&[(1, Ended, b)]);
+        let (x, y, w, h) = g.move_size();
+        let p = Vec2::new(x + w * 0.5, y + h * 0.5);
+        r.step(&[(1, Started, p)]);
+        r.step(&[(1, Ended, p)]);
+        assert!(r.ctl.edit && !r.ctl.tray && r.presses.is_empty() && r.look == Vec2::ZERO);
+    }
+
+    #[test]
+    fn size_is_for_the_picked_button_or_all() {
+        let mut r = Rig::new();
+        r.ctl.edit = true;
+        let l = EditBar::new(&r.ctl.screen).size();
+        let share = |r: &Rig, a: Action| (r.ctl.layout.size_of(Some(a), &r.ctl.screen) * 100.0).round();
+        let slide = |r: &mut Rig, v: f32| {
+            r.step(&[(1, Started, Vec2::new(l.at(1.0), l.y))]);
+            r.step(&[(1, Moved, Vec2::new(l.at(v), l.y))]);
+            r.step(&[(1, Ended, Vec2::new(l.at(v), l.y))]);
+        };
+        let fire = r.at(Action::Fire);
+        r.step(&[(1, Started, fire)]);
+        r.step(&[(1, Ended, fire)]);
+        slide(&mut r, 1.3);
+        assert_eq!((share(&r, Action::Fire), share(&r, Action::Jump)), (130.0, 100.0));
+        let all = bar_pos(0, &r.ctl.screen);
+        r.step(&[(1, Started, all)]);
+        r.step(&[(1, Ended, all)]);
+        slide(&mut r, 0.8);
+        assert_eq!((share(&r, Action::Fire), share(&r, Action::Jump)), (80.0, 80.0));
+        assert!(r.ctl.sizing.is_none() && r.ctl.custom);
+        // The bar between its parts picks nothing under it.
+        r.ctl.selected = Some(Action::Jump);
+        let e = EditBar::new(&r.ctl.screen);
+        r.step(&[(1, Started, Vec2::new(e.x + 40.0, e.y))]);
+        r.step(&[(1, Ended, Vec2::new(e.x + 40.0, e.y))]);
+        assert!(r.ctl.selected == Some(Action::Jump));
+    }
+
+    #[test]
     fn a_finger_landing_as_the_cheat_menu_opens_does_nothing() {
         let mut r = Rig::new();
         let (c, f) = (r.at(Action::Cheat), r.at(Action::Fire));
@@ -2321,13 +2568,21 @@ mod tests {
     }
 
     #[test]
-    fn keys_opens_a_command_line_that_takes_every_touch() {
+    fn console_opens_a_command_line_that_takes_every_touch() {
         let mut r = Rig::new();
         let f = r.at(Action::Fire);
         r.step(&[(1, Started, f)]);
         assert_eq!(r.keys(), "F");
-        r.ctl.use_tray(Action::Keys);
-        assert!(std::mem::take(&mut r.ctl.want_keys));
+        let c = r.at(Action::Cheat);
+        r.step(&[(3, Started, c)]);
+        r.step(&[(3, Ended, c)]);
+        let geo = r.ctl.cheat_menu.as_ref().unwrap().geo;
+        let b = geo.row(geo.boxes() - 1);
+        let p = Vec2::new(b.0 + b.2 * 0.5, b.1 + b.3 * 0.5);
+        r.step(&[(3, Started, p)]);
+        r.step(&[(3, Ended, p)]);
+        assert!(std::mem::take(&mut r.ctl.want_keys) && r.ctl.cheat_menu.is_none());
+        r.step(&[(1, Ended, f)]);
         for close in 0..3 {
             r.ctl.keys.open_line();
             r.step(&[]);

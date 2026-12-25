@@ -255,6 +255,12 @@ pub(crate) fn ui_frame(
             let on = !ui.cheats.is_on(s);
             ui.cheats.set(&mut sim, s, on);
         }
+        Some(CheatAsk::Gift(g)) => {
+            let said = ui.cheats.give(&mut sim, g);
+            if let Some(m) = touch.cheat_menu.as_mut() {
+                m.said = Some(said);
+            }
+        }
         Some(CheatAsk::Off) => ui.cheats.all_off(&mut sim),
         None => {}
     }

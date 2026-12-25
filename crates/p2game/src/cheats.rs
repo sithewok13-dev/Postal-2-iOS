@@ -57,6 +57,28 @@ impl Switch {
     }
 }
 
+/// Things CHEAT's menu hands out, one tap each, whatever else is on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Gift {
+    Weapons,
+    Ammo,
+    Medkits,
+    Armor,
+}
+
+impl Gift {
+    pub(crate) const ALL: [Gift; p2touch::CheatMenu::GIFTS] = [Gift::Weapons, Gift::Ammo, Gift::Medkits, Gift::Armor];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Gift::Weapons => "All weapons",
+            Gift::Ammo => "Ammo",
+            Gift::Medkits => "Medkits",
+            Gift::Armor => "Body armor",
+        }
+    }
+}
+
 const SLOW: f32 = 0.5;
 const LOW_GRAVITY: f32 = 0.25;
 
@@ -152,6 +174,14 @@ impl Cheats {
             }
         }
         self.on[s as usize] = on;
+    }
+
+    /// Hands something out, and says how that went.
+    pub(crate) fn give(&mut self, sim: &mut Sim, g: Gift) -> String {
+        let vm_ok = |vm: &Vm, pawn: ObjId| !scene_runs() && alive(vm, pawn);
+        let who = player(sim).filter(|&(_, pawn)| vm_ok(&sim.game.world.vm, pawn));
+        let Some((pc, pawn)) = who else { return "Not now".into() };
+        hand_out(&mut sim.game.world.vm, pc, pawn, g)
     }
 
     /// Everything off: the button was hidden.
@@ -277,6 +307,22 @@ pub(crate) fn with_cheats_allowed(vm: &mut Vm, f: impl FnOnce(&mut Vm)) {
     for (n, v) in was.iter().filter(|(n, _)| !n.is_empty()) {
         vm.set_prop(game.unwrap_or_default(), n, Value::Bool(*v));
     }
+}
+
+fn hand_out(vm: &mut Vm, pc: ObjId, pawn: ObjId, g: Gift) -> String {
+    let code = match g {
+        Gift::Weapons => "PackNHeat",
+        Gift::Medkits => "Healthful",
+        Gift::Armor => "BlockMyAss",
+        Gift::Ammo => {
+            fill_ammo(vm, pawn);
+            return "Ammo filled up".into();
+        }
+    };
+    let mut known = false;
+    with_cheats_allowed(vm, |vm| known = crate::frontend::exec_command(vm, pc, code));
+    report(&format!("cheat: {code}: {}", if known { "done" } else { "the game has no such code" }));
+    if known { format!("Got {}", g.name().to_lowercase()) } else { "This game doesn't have that one".into() }
 }
 
 fn weapons(vm: &Vm, pawn: ObjId) -> Vec<ObjId> {
@@ -664,6 +710,14 @@ mod tests {
             assert_eq!(s as usize, i);
             assert!(!s.name().is_empty() && !s.about().is_empty() && s.about().chars().count() <= 38, "{s:?}");
         }
+    }
+
+    #[test]
+    fn a_code_the_game_lacks_is_owned_up_to() {
+        let (mut vm, w) = fake::world("gifts");
+        assert_eq!(hand_out(&mut vm, w.pc, w.pawn, Gift::Ammo), "Ammo filled up");
+        assert_eq!(hand_out(&mut vm, w.pc, w.pawn, Gift::Medkits), "This game doesn't have that one");
+        assert!(!flag(&vm, w.game, "bAllowCManager"));
     }
 
     #[test]

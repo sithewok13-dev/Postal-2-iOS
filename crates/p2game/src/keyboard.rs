@@ -1,7 +1,7 @@
-//! The phone's keyboard for the game's text boxes and console (KEYS in MENU's tray).
+//! The phone's keyboard for the game's text boxes and console (CONSOLE in CHEAT's menu).
 //!
-//! KEYS opens a command line of our own at the top of the screen, the world holding still: what is
-//! typed, the last answers, and a few commands to pick from while it is empty. Return runs the line
+//! CONSOLE opens a command line of our own at the top of the screen, the world holding still: what is
+//! typed, the last answers, and the latest commands to run again while it is empty. Return runs the line
 //! as the game's console would. When one of the game's menus has a text box in focus (or its own
 //! console is typing) the keyboard comes up by itself, what is typed goes there as keys and
 //! characters, and a small bar shows it, as the box may be behind the keyboard.
@@ -22,15 +22,8 @@ use crate::perflog::report;
 use crate::touchctl::TouchCtl;
 use crate::window::Sim;
 
-/// Commands offered while the line is empty: they only help, and none takes something away.
-const HINTS: [(&str, &str); 6] = [
-    ("PackNHeat", "All weapons"),
-    ("PayLoad", "Ammo"),
-    ("Healthful", "Medkits"),
-    ("BlockMyAss", "Body armor"),
-    ("MoonMan", "Moon gravity"),
-    ("BehindView 1", "Third person"),
-];
+/// The latest commands, offered while the line is empty: this many side by side.
+const RECENT: usize = 5;
 
 const BACKSPACE: char = '\u{8}';
 const RETURN: char = '\n';
@@ -119,6 +112,8 @@ pub(crate) struct Keyboard {
     text: String,
     answers: Vec<(String, Tone)>,
     history: Vec<String>,
+    /// The history was read from the phone.
+    known: bool,
     /// Which command UP brought back.
     at: Option<usize>,
     field: Option<Field>,
@@ -279,6 +274,11 @@ impl Keyboard {
         self.text = self.history[i].clone();
     }
 
+    /// The commands to run again, the latest first.
+    fn recent(&self) -> Vec<String> {
+        self.history.iter().rev().take(RECENT).cloned().collect()
+    }
+
     fn act(&mut self, hit: Hit) -> Option<String> {
         match hit {
             Hit::Run => return self.enter(),
@@ -288,7 +288,10 @@ impl Keyboard {
             Hit::Keys if self.up => self.lower(),
             Hit::Keys | Hit::Line => self.raise(),
             Hit::Close => self.close(),
-            Hit::Hint(i) => self.text = HINTS[i].0.into(),
+            Hit::Hint(i) => {
+                self.text = self.recent().get(i).cloned().unwrap_or_default();
+                return self.enter();
+            }
         }
         None
     }
@@ -390,6 +393,27 @@ pub(crate) fn level_hook(vm: &mut Vm) {
     });
 }
 
+fn lines_path() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME").filter(|_| cfg!(target_os = "ios"))?;
+    Some(std::path::PathBuf::from(home).join("Documents/console_history.txt"))
+}
+
+/// What was run in the console before, the latest last.
+fn old_lines() -> Vec<String> {
+    let text = lines_path().and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    let mut lines: Vec<String> = text.lines().map(|l| l.chars().filter(|c| !c.is_control()).take(LONGEST).collect::<String>().trim().to_string()).filter(|l| !l.is_empty()).collect();
+    lines.drain(..lines.len().saturating_sub(KEEP));
+    lines
+}
+
+fn keep_lines(lines: &[String]) {
+    let Some(path) = lines_path() else { return };
+    if let Err(e) = std::fs::write(path, lines.join("\n")) {
+        report(&format!("console_history.txt: {e}"));
+    }
+}
+
 /// Runs a line as the game's console does, cheats included, and says what came back.
 fn run(vm: &mut Vm, pc: ObjId, line: &str) -> Vec<(String, Tone)> {
     let (verb, rest) = line.split_once(char::is_whitespace).map_or((line, ""), |(v, r)| (v, r.trim()));
@@ -478,6 +502,9 @@ pub(crate) fn before(touch: &mut TouchCtl, touches: &Touches, sim: &mut Sim, eve
     let opened = std::mem::take(&mut touch.want_keys) && !touch.menu;
     let k = &mut touch.keys;
     if opened {
+        if !std::mem::replace(&mut k.known, true) {
+            k.history = old_lines();
+        }
         k.open_line();
     }
     k.height = phone::height();
@@ -510,6 +537,7 @@ pub(crate) fn before(touch: &mut TouchCtl, touches: &Touches, sim: &mut Sim, eve
         if k.open {
             let mut lines = k.edit(&text);
             lines.extend(hit.and_then(|h| k.act(h)));
+            let ran = !lines.is_empty();
             for line in lines {
                 let vm = &mut sim.game.world.vm;
                 let answers = match sim.game.player_controller.filter(|&pc| live(vm, pc)) {
@@ -518,6 +546,9 @@ pub(crate) fn before(touch: &mut TouchCtl, touches: &Touches, sim: &mut Sim, eve
                 };
                 report(&format!("keys: {line} -> {}", answers.iter().map(|a| a.0.as_str()).collect::<Vec<_>>().join(" | ")));
                 answers.into_iter().for_each(|(t, tone)| k.say(t, tone));
+            }
+            if ran {
+                keep_lines(&k.history);
             }
         } else {
             k.queue.extend(text.chars().filter_map(plain));
@@ -635,9 +666,9 @@ impl Keyboard {
             // On its way up it is taken to cover a little more than half.
             let keys = if self.height > 0.0 { self.height } else if self.up { s.h * 0.55 } else { 0.0 };
             let lowest = (s.h - keys - EDGE_GAP).min(s.h - s.bottom - EDGE_GAP);
-            if self.text.is_empty() {
-                let w = (right - left - PAD) / HINTS.len() as f32;
-                place.hints = (0..HINTS.len()).map(|i| Rect { x: left + PAD + i as f32 * w, y: bottom, w: w - PAD, h: HINT_H }).collect();
+            if self.text.is_empty() && !self.history.is_empty() {
+                let w = (right - left - PAD) / RECENT as f32;
+                place.hints = (0..self.recent().len()).map(|i| Rect { x: left + PAD + i as f32 * w, y: bottom, w: w - PAD, h: HINT_H }).collect();
                 bottom += HINT_H + PAD;
             }
             let room = ((lowest - bottom - PAD) / LINE_H).floor().max(0.0) as usize;
@@ -674,16 +705,18 @@ impl Keyboard {
                 Hit::Run => "RUN",
                 Hit::Up => "UP",
                 Hit::Keys if self.up => "HIDE",
-                Hit::Keys => "KEYS",
+                Hit::Keys => "TYPE",
                 _ => "X",
             };
             let under = self.finger.is_some_and(|f| f.1 == *hit);
             let fill = if under { GOLD.with_alpha(0.35) } else { Color::WHITE.with_alpha(0.1) };
             out.push(Item { at: *at, fill, edge: Color::WHITE.with_alpha(0.4), text: text.into(), size: 12.0, colour: Color::WHITE, middle: true, ..default() });
         }
-        for (i, at) in p.hints.iter().enumerate() {
+        for (i, (at, line)) in p.hints.iter().zip(self.recent()).enumerate() {
+            let fits = (((at.w - 2.0 * PAD) / (10.5 * LETTER)) as usize).max(4);
+            let text = if line.chars().count() > fits { line.chars().take(fits - 2).chain("..".chars()).collect() } else { line };
             let fill = if self.finger.is_some_and(|f| f.1 == Hit::Hint(i)) { GOLD.with_alpha(0.35) } else { Color::WHITE.with_alpha(0.07) };
-            out.push(Item { at: *at, fill, text: HINTS[i].0.into(), size: 10.5, colour: GOLD, under: HINTS[i].1, middle: true, ..default() });
+            out.push(Item { at: *at, fill, text, size: 10.5, colour: GOLD, middle: true, ..default() });
         }
         let lines = self.answer_lines(p.panel.w - 4.0 * PAD);
         for (i, (text, tone)) in lines.iter().skip(lines.len().saturating_sub(p.answers.1)).enumerate() {
@@ -703,7 +736,6 @@ const PANEL: Color = Color::srgba(0.07, 0.03, 0.03, 0.92);
 const EDGE: Color = Color::srgb(0.58, 0.12, 0.09);
 const RED: Color = Color::srgb(0.93, 0.33, 0.16);
 const GOLD: Color = Color::srgb(1.0, 0.85, 0.3);
-const GREY: Color = Color::srgb(0.68, 0.64, 0.62);
 
 /// One box of the bar.
 #[derive(Clone, PartialEq, Debug)]
@@ -714,15 +746,13 @@ struct Item {
     text: String,
     size: f32,
     colour: Color,
-    /// A smaller line under the text.
-    under: &'static str,
     middle: bool,
     caret: bool,
 }
 
 impl Default for Item {
     fn default() -> Self {
-        Item { at: Rect::default(), fill: Color::NONE, edge: Color::NONE, text: String::new(), size: 0.0, colour: Color::NONE, under: "", middle: false, caret: false }
+        Item { at: Rect::default(), fill: Color::NONE, edge: Color::NONE, text: String::new(), size: 0.0, colour: Color::NONE, middle: false, caret: false }
     }
 }
 
@@ -769,12 +799,7 @@ pub(crate) fn bar_system(mut commands: Commands, ctl: Res<TouchCtl>, roots: Quer
                 (Text::new(t), TextFont { font_size: bevy::text::FontSize::Px(size), ..default() }, TextLayout { linebreak: bevy::text::LineBreak::NoWrap, ..default() }, TextColor(colour))
             };
             p.spawn((node, BackgroundColor(i.fill), BorderColor::all(i.edge))).with_children(|p| {
-                if !i.under.is_empty() {
-                    p.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, ..default() }).with_children(|p| {
-                        p.spawn(text(&i.text, i.size, i.colour));
-                        p.spawn(text(i.under, 7.5, GREY));
-                    });
-                } else if !i.text.is_empty() {
+                if !i.text.is_empty() {
                     p.spawn(text(&i.text, i.size, i.colour));
                 }
                 if i.caret {
@@ -821,9 +846,11 @@ mod tests {
             k.act(Hit::Up);
             assert_eq!(k.text, want);
         }
-        k.act(Hit::Hint(0));
-        assert_eq!(k.act(Hit::Run).as_deref(), Some(HINTS[0].0));
+        assert_eq!(k.recent(), ["get a b", "PackNHeat"]);
+        assert_eq!(k.act(Hit::Hint(1)).as_deref(), Some("PackNHeat"), "one tap runs it");
         assert_eq!(k.history, ["get a b", "PackNHeat"], "each once, the latest last");
+        assert_eq!(k.act(Hit::Hint(1)).as_deref(), Some("get a b"));
+        assert!(k.text.is_empty() && k.act(Hit::Hint(9)).is_none());
         k.act(Hit::Keys);
         assert!(k.open && !k.up);
         k.act(Hit::Line);
@@ -911,6 +938,8 @@ mod tests {
             let mut k = Keyboard::default();
             k.open_line();
             k.height = height;
+            assert!(k.place(&screen).hints.is_empty());
+            k.history = (0..8).map(|i| format!("set a rather long line {i}")).collect();
             for i in 0..60 {
                 k.say(format!("answer {i} {}", "word ".repeat(i)), Tone::Answer);
             }
@@ -930,7 +959,6 @@ mod tests {
                 assert_eq!(p.hit(mid(&p.line)), Some(Hit::Line));
                 for (i, r) in p.hints.iter().enumerate() {
                     assert_eq!(p.hit(mid(r)), Some(Hit::Hint(i)));
-                    assert!(HINTS[i].0.len() as f32 * 10.5 * LETTER <= r.w, "{}", HINTS[i].0);
                 }
             }
         }

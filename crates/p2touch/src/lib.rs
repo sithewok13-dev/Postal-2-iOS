@@ -18,7 +18,7 @@
 //! button <action> <x> <y> <size> <opacity> <visible 0|1>
 //! ```
 //! `x`/`y` are the centre (0..1 of the width/height), `size` the diameter as a fraction of the
-//! screen's short side, `opacity` 0 to 1. The button lines are there once EDIT was used.
+//! screen's short side, `opacity` 0 to 1. The button lines are there once MOVE & SIZE was used.
 
 use std::fmt::Write as _;
 
@@ -87,21 +87,19 @@ pub enum Action {
     Run,
     Look,
     Fps,
-    Edit,
-    Fade,
+    /// The controls' strength, and moving and sizing them.
+    Buttons,
     /// The tray's switch: CHEAT shown or not.
     Cheats,
     /// CHEAT itself.
     Cheat,
     Gyro,
-    /// The keyboard.
-    Keys,
     Swap,
     Camera,
 }
 
 impl Action {
-    pub const ALL: [Action; 29] = [
+    pub const ALL: [Action; 27] = [
         Action::Fire,
         Action::AltFire,
         Action::Reload,
@@ -123,18 +121,16 @@ impl Action {
         Action::Run,
         Action::Look,
         Action::Fps,
-        Action::Edit,
-        Action::Fade,
+        Action::Buttons,
         Action::Cheats,
         Action::Cheat,
         Action::Gyro,
-        Action::Keys,
         Action::Swap,
         Action::Camera,
     ];
 
     /// MENU's tray, left to right (the last one is under MENU).
-    pub const TRAY: [Action; 9] = [Action::Cheats, Action::Edit, Action::Fade, Action::Fps, Action::Gyro, Action::Keys, Action::Look, Action::Run, Action::Swap];
+    pub const TRAY: [Action; 7] = [Action::Buttons, Action::Cheats, Action::Fps, Action::Gyro, Action::Look, Action::Run, Action::Swap];
 
     /// FIRE and what is around it: the hand SWAP moves to the other side.
     pub const CLUSTER: [Action; 7] = [Action::Fire, Action::AltFire, Action::Jump, Action::Crouch, Action::Kick, Action::Zipper, Action::Holster];
@@ -173,12 +169,10 @@ impl Action {
             Action::Run => "run",
             Action::Look => "look",
             Action::Fps => "fps",
-            Action::Edit => "edit",
-            Action::Fade => "fade",
+            Action::Buttons => "buttons",
             Action::Cheats => "cheats",
             Action::Cheat => "cheat",
             Action::Gyro => "gyro",
-            Action::Keys => "keys",
             Action::Swap => "swap",
             Action::Camera => "camera",
         }
@@ -208,11 +202,9 @@ impl Action {
             Action::Run => "RUN",
             Action::Look => "LOOK",
             Action::Fps => "FPS",
-            Action::Edit => "EDIT",
-            Action::Fade => "FADE",
+            Action::Buttons => "BUTTONS",
             Action::Cheats | Action::Cheat => "CHEAT",
             Action::Gyro => "GYRO",
-            Action::Keys => "KEYS",
             Action::Swap => "SWAP",
             Action::Camera => "CAMERA",
         }
@@ -228,7 +220,7 @@ impl Action {
             Action::Jump => &["Jump"],
             Action::Crouch => &["Duck"],
             Action::Use => &["Use"],
-            Action::Pause | Action::Cheats | Action::Cheat | Action::Edit | Action::Fade | Action::Fps | Action::Run | Action::Look | Action::Gyro | Action::Keys | Action::Swap | Action::Camera => &[],
+            Action::Pause | Action::Cheats | Action::Cheat | Action::Buttons | Action::Fps | Action::Run | Action::Look | Action::Gyro | Action::Swap | Action::Camera => &[],
             Action::Holster => &["ToggleToHands", "SwitchToHands"],
             Action::Kick => &["DoKick", "Kick"],
             Action::NextWeapon => &["NextWeapon"],
@@ -264,7 +256,7 @@ impl Action {
     pub fn hold_secs(self) -> Option<f32> {
         match self {
             Action::QuickSave | Action::QuickLoad | Action::NextWeapon | Action::UseItem => Some(0.3),
-            Action::Pause | Action::Look | Action::Fps | Action::Gyro => Some(0.45),
+            Action::Pause | Action::Look | Action::Fps | Action::Gyro | Action::Buttons => Some(0.45),
             Action::Cheat | Action::Camera => Some(0.5),
             _ => None,
         }
@@ -594,11 +586,6 @@ impl Layout {
         self.look_sensitivity = LOOK_STEPS.iter().copied().find(|s| *s > now + 0.01).unwrap_or(LOOK_STEPS[0]);
     }
 
-    /// The next FADE step: a fifth weaker, round to full strength.
-    pub fn next_fade(&mut self) {
-        self.fade = if self.fade < 0.3 { 1.0 } else { ((self.fade - 0.2) * 5.0).round() / 5.0 };
-    }
-
     /// What the settings say about single buttons; MENU always shows: it is the way back here.
     pub fn tidy(&mut self) {
         let cheat = self.cheat;
@@ -606,22 +593,22 @@ impl Layout {
         self.set_visible(Action::Pause, true);
     }
 
-    /// Makes a button (None: every visible one) a step of 10 % of its normal size larger or smaller,
-    /// from 70 to 160 %. Returns the size it has now, in percent.
-    pub fn resize(&mut self, action: Option<Action>, up: bool, s: &Screen) -> i32 {
+    /// A button's size as a share of its normal one (None: of the visible ones, on average).
+    pub fn size_of(&self, action: Option<Action>, s: &Screen) -> f32 {
         let normal = self.normal(s);
         let of = |b: &Button| normal.button(b.action).map_or(1.0, |n| b.size / n.size);
-        let from = match action {
-            Some(a) => self.button(a).map(of),
-            None => self.buttons.iter().filter(|b| b.visible).map(of).reduce(if up { f32::max } else { f32::min }),
-        };
-        let to = ((from.unwrap_or(1.0) * 10.0).round() + if up { 1.0 } else { -1.0 }).clamp(7.0, 16.0) / 10.0;
+        let all: Vec<f32> = self.buttons.iter().filter(|b| action.map_or(b.visible, |a| a == b.action)).map(of).collect();
+        if all.is_empty() { 1.0 } else { all.iter().sum::<f32>() / all.len() as f32 }
+    }
+
+    /// Makes a button (None: every visible one) this share of its normal size.
+    pub fn set_size(&mut self, action: Option<Action>, share: f32, s: &Screen) {
+        let normal = self.normal(s);
         for b in self.buttons.iter_mut().filter(|b| action.map_or(b.visible, |a| a == b.action)) {
             if let Some(n) = normal.button(b.action) {
-                b.size = n.size * to;
+                b.size = n.size * share;
             }
         }
-        (to * 100.0).round() as i32
     }
 
     /// Whether a finger that went down on a button is still on it: a little further out than it
@@ -756,6 +743,99 @@ impl Layout {
 
 // --- The cheat menu ----------------------------------------------------------------------------
 
+/// A slider that moves in steps of 5 %: the left end of its track, its height and length.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Slider {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub lo: f32,
+    pub hi: f32,
+}
+
+impl Slider {
+    /// What a finger there sets it to.
+    pub fn value(&self, x: f32) -> f32 {
+        let v = self.lo + (self.hi - self.lo) * ((x - self.x) / self.w).clamp(0.0, 1.0);
+        (v * 20.0).round() / 20.0
+    }
+
+    /// Where its knob is for a value.
+    pub fn at(&self, value: f32) -> f32 {
+        self.x + self.w * ((value - self.lo) / (self.hi - self.lo)).clamp(0.0, 1.0)
+    }
+
+    pub fn covers(&self, x: f32, y: f32) -> bool {
+        (self.x - 14.0..=self.x + self.w + 14.0).contains(&x) && (y - self.y).abs() <= 21.0
+    }
+}
+
+/// The panel of the tray's BUTTONS, under the tray.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ButtonsPanel {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl ButtonsPanel {
+    pub const W: f32 = 300.0;
+    pub const H: f32 = 100.0;
+
+    pub fn new(s: &Screen) -> ButtonsPanel {
+        let (x, y) = s.tray(0);
+        ButtonsPanel { x: (x - TOP_R - 6.0).min(s.w - s.right - MARGIN - Self::W).max(s.left + MARGIN), y: y + TOP_R + 12.0 }
+    }
+
+    pub fn opacity(&self) -> Slider {
+        Slider { x: self.x + 92.0, y: self.y + 28.0, w: 142.0, lo: 0.2, hi: 1.0 }
+    }
+
+    /// MOVE & SIZE: left, top, width, height.
+    pub fn move_size(&self) -> (f32, f32, f32, f32) {
+        (self.x + 10.0, self.y + 52.0, Self::W - 20.0, 38.0)
+    }
+
+    pub fn covers(&self, x: f32, y: f32) -> bool {
+        (self.x - 4.0..=self.x + Self::W + 4.0).contains(&x) && (self.y - 2.0..=self.y + Self::H + 4.0).contains(&y)
+    }
+}
+
+/// The editor's bar, under the top row: what is picked, its size on a slider, and round buttons.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct EditBar {
+    pub x: f32,
+    /// Its middle.
+    pub y: f32,
+}
+
+impl EditBar {
+    pub const W: f32 = 476.0;
+    pub const H: f32 = 56.0;
+    pub const BUTTONS: usize = 4;
+
+    pub fn new(s: &Screen) -> EditBar {
+        EditBar { x: ((s.left + s.w - s.right - Self::W) * 0.5).max(0.0), y: s.top_row() + TOP_R + 12.0 + Self::H * 0.5 }
+    }
+
+    pub fn size(&self) -> Slider {
+        Slider { x: self.x + 92.0, y: self.y, w: 130.0, lo: 0.7, hi: 1.5 }
+    }
+
+    pub fn button(&self, i: usize) -> (f32, f32) {
+        (self.x + 302.0 + 48.0 * i as f32, self.y)
+    }
+
+    pub fn covers(&self, x: f32, y: f32) -> bool {
+        (self.x..=self.x + Self::W).contains(&x) && (y - self.y).abs() <= Self::H * 0.5
+    }
+
+    /// The bar as circles, to keep buttons clear of it.
+    pub fn circles(&self) -> Vec<(f32, f32, f32)> {
+        let (r, n) = (Self::H * 0.5, 16);
+        (0..n).map(|i| (self.x + r + (Self::W - 2.0 * r) * i as f32 / (n - 1) as f32, self.y, r)).collect()
+    }
+}
+
 /// CHEAT's menu: a panel under the button, its switches in two columns.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CheatMenu {
@@ -764,6 +844,7 @@ pub struct CheatMenu {
     pub y: f32,
     pub w: f32,
     pub h: f32,
+    /// The switches, two in a line. Under them come `GIFTS` smaller boxes in one line, then two more.
     pub rows: usize,
 }
 
@@ -771,24 +852,33 @@ impl CheatMenu {
     pub const TITLE: f32 = 32.0;
     pub const ROW: f32 = 46.0;
     const PAD: f32 = 8.0;
+    /// The things to take, in one line.
+    pub const GIFTS: usize = 4;
+
+    /// All the boxes there are.
+    pub fn boxes(&self) -> usize {
+        self.rows + CheatMenu::GIFTS + 2
+    }
 
     pub fn new(rows: usize, button: Option<&Button>, s: &Screen) -> CheatMenu {
         let (l, r) = (s.left + MARGIN, s.w - s.right - MARGIN);
         let w = 460.0f32.min(r - l);
-        // (one more: the full-width one)
-        let h = CheatMenu::TITLE + (rows.div_ceil(2) + 1) as f32 * CheatMenu::ROW + CheatMenu::PAD;
+        let h = CheatMenu::TITLE + (rows.div_ceil(2) + 2) as f32 * CheatMenu::ROW + CheatMenu::PAD;
         let (bx, bottom) = button.map_or((s.w * 0.5, s.row_bottom()), |b| (b.x * s.w, b.y * s.h + b.size * s.min_side() * 0.5));
         let lowest = (s.h - s.bottom - MARGIN - h).max(s.top + MARGIN);
         CheatMenu { x: (bx - w * 0.5).clamp(l, r - w), y: (bottom + 8.0).min(lowest), w, h, rows }
     }
 
-    /// Row `i`'s box: left, top, width, height. The one after the last goes right across, under them.
+    /// Box `i`: left, top, width, height.
     pub fn row(&self, i: usize) -> (f32, f32, f32, f32) {
-        if i >= self.rows {
-            return (self.x + CheatMenu::PAD, self.y + CheatMenu::TITLE + self.rows.div_ceil(2) as f32 * CheatMenu::ROW, self.w - 2.0 * CheatMenu::PAD, CheatMenu::ROW - 6.0);
-        }
-        let w = (self.w - 3.0 * CheatMenu::PAD) * 0.5;
-        (self.x + CheatMenu::PAD + (i % 2) as f32 * (w + CheatMenu::PAD), self.y + CheatMenu::TITLE + (i / 2) as f32 * CheatMenu::ROW, w, CheatMenu::ROW - 6.0)
+        let under = self.rows.div_ceil(2);
+        let (column, line, across) = match i.checked_sub(self.rows) {
+            None => (i % 2, i / 2, 2),
+            Some(g) if g < CheatMenu::GIFTS => (g, under, CheatMenu::GIFTS),
+            Some(l) => (l - CheatMenu::GIFTS, under + 1, 2),
+        };
+        let w = (self.w - (across + 1) as f32 * CheatMenu::PAD) / across as f32;
+        (self.x + CheatMenu::PAD + column as f32 * (w + CheatMenu::PAD), self.y + CheatMenu::TITLE + line as f32 * CheatMenu::ROW, w, CheatMenu::ROW - 6.0)
     }
 
     pub fn covers(&self, x: f32, y: f32) -> bool {
@@ -796,7 +886,7 @@ impl CheatMenu {
     }
 
     pub fn row_at(&self, x: f32, y: f32) -> Option<usize> {
-        (0..=self.rows).find(|&i| {
+        (0..self.boxes()).find(|&i| {
             let r = self.row(i);
             (r.0 - 4.0..=r.0 + r.2 + 4.0).contains(&x) && (r.1 - 3.0..r.1 + r.3 + 3.0).contains(&y)
         })
@@ -1012,7 +1102,7 @@ mod tests {
         let mut l = Layout::default();
         l.always_run = true;
         l.next_look();
-        l.next_fade();
+        l.fade = 0.8;
         l.next_gyro();
         l.next_gyro_speed();
         l.max_fps = 120;
@@ -1038,16 +1128,31 @@ mod tests {
     }
 
     #[test]
-    fn resizing_steps_by_the_normal_size() {
-        let s = screens()[3];
+    fn sizes_go_by_the_normal_ones() {
+        let s = screens()[2];
         let mut l = Layout::standard(&s);
-        assert_eq!(l.resize(Some(Action::Fire), true, &s), 110);
-        assert_eq!(l.resize(None, true, &s), 120);
-        assert!((l.button(Action::Jump).unwrap().size / Layout::standard(&s).button(Action::Jump).unwrap().size - 1.2).abs() < 0.01);
-        for _ in 0..20 {
-            l.resize(None, false, &s);
+        l.set_size(Some(Action::Fire), 1.5, &s);
+        assert!((l.size_of(Some(Action::Fire), &s) - 1.5).abs() < 1e-4 && (l.size_of(Some(Action::Jump), &s) - 1.0).abs() < 1e-4);
+        l.set_visible(Action::Zipper, false);
+        l.set_size(None, 0.7, &s);
+        assert!((l.size_of(None, &s) - 0.7).abs() < 1e-4);
+        assert!((l.size_of(Some(Action::Zipper), &s) - 1.0).abs() < 1e-4, "hidden ones stay");
+    }
+
+    #[test]
+    fn sliders_and_their_panels_are_on_the_screen() {
+        for s in screens() {
+            let (p, e) = (ButtonsPanel::new(&s), EditBar::new(&s));
+            assert!(p.x >= s.left && p.x + ButtonsPanel::W <= s.w - s.right && p.y > s.tray(0).1 + TOP_R && p.y + ButtonsPanel::H < s.h - s.bottom, "{p:?} on {s:?}");
+            assert!(e.x >= s.left && e.x + EditBar::W <= s.w - s.right && e.y - EditBar::H * 0.5 > s.top_row() + TOP_R, "{e:?} on {s:?}");
+            let last = e.button(EditBar::BUTTONS - 1);
+            assert!(e.covers(last.0 + TOP_R, last.1) && !e.size().covers(e.button(0).0 - TOP_R, e.y));
+            for l in [p.opacity(), e.size()] {
+                assert_eq!((l.value(0.0), l.value(s.w)), (l.lo, l.hi));
+                assert_eq!(l.value(l.at(0.85)), 0.85);
+                assert!(l.covers(l.at(l.lo), l.y) && l.covers(l.at(l.hi), l.y));
+            }
         }
-        assert_eq!(l.resize(None, false, &s), 70);
     }
 
     #[test]
@@ -1092,8 +1197,9 @@ mod tests {
             let l = Layout::standard(&s);
             let m = CheatMenu::new(6, l.button(Action::Cheat), &s);
             assert!(m.x >= s.left && m.x + m.w <= s.w - s.right && m.y > s.top_row() + TOP_R && m.y + m.h <= s.h - s.bottom, "{m:?} on {s:?}");
-            assert!(m.row(6).2 > 2.0 * m.row(0).2);
-            for i in 0..=6 {
+            assert_eq!((m.boxes(), m.row(9).1), (12, m.row(6).1));
+            assert!(m.row(10).1 > m.row(6).1 && m.row(11).2 == m.row(0).2);
+            for i in 0..m.boxes() {
                 let r = m.row(i);
                 assert_eq!(m.row_at(r.0 + r.2 * 0.5, r.1 + r.3 * 0.5), Some(i));
                 assert!(m.covers(r.0, r.1) && m.covers(r.0 + r.2, r.1 + r.3));
