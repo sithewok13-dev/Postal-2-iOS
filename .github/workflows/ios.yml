@@ -218,7 +218,7 @@ jobs:
             The newest build of POSTAL 2 for iPhone and iPad, rebuilt after every change (run ${{ github.run_number }}, commit ${{ github.sha }}). Guide: ${{ github.server_url }}/${{ github.repository }}#readme
             Postal2-iOS-unsigned.ipa is unsigned: install it with SideStore, AltStore, Feather or Sideloadly, then copy the game files from your own POSTAL 2 for PC into Files > On My iPhone > Postal 2 > Postal2. No game data is included.
             It's new, so please expect bugs. Sorry! Report them at ${{ github.server_url }}/${{ github.repository }}/issues (include game_log.txt from the app's Files folder).
-        files: out/Postal2-iOS-unsigned.ipa
+          files: out/Postal2-iOS-unsigned.ipa
 
       # The release above doesn't move a tag that is already there
       # (target_commitish only counts when it creates one), so ios-latest
