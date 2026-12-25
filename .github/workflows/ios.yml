@@ -1,19 +1,104 @@
+# Builds an unsigned Postal2-iOS-unsigned.ipa (POSTAL 2 for iPhone and iPad,
+# a native Rust / Bevy / Metal port). Sideload it, then copy your own game
+# files into Files > On My iPhone > Postal 2 > Postal2. No game data is in the
+# app: a check below fails the build if any is.
+#
+# Every run keeps the .ipa as a workflow artifact. Builds of the build branch
+# (BUILD_BRANCH) also update the public "ios-latest" release, marked as the
+# Latest release ("Build <run> · <date>" on its first line), and put the
+# build at the top of the AltStore / SideStore source
+# (packaging/ios/altstore-source.json, committed to the build branch with
+# [skip ci]). Runs on other branches publish nothing.
+# (Modelled on the owner's Wolf3D port, sithewok13-dev/ECWolf.)
+#
+# Numbered releases: a manual run of the build branch with "release" set to a
+# tag such as ios-v0.1 publishes a release for that tag, created at the commit
+# being built, with docs/ios/RELEASE_NOTES.md from that commit as its text
+# (it needs the exact line "### What's in <tag>") and only the .ipa files in
+# RELEASE_IPAS attached. A version with a '-' in it (ios-v0.2-beta1) is a
+# prerelease. ios-latest is left alone. The run stops before building if it
+# isn't on the build branch, the tag isn't ios-v<version>, is already on
+# another commit, or the notes have no "### What's in <tag>" line. Then the
+# release goes into the AltStore / SideStore source too.
 name: ios
 
 on:
   push:
     tags: ["v*"]
-    branches: ["main", "master", "ios/**"]
+    branches: ["main", "master", "ios/**", "claude/relaxed-ride-h5e19v"]
+    # A push that only changes the AltStore / SideStore source (the publish
+    # job commits it; the app doesn't include it) builds nothing.
+    paths-ignore:
+      - 'packaging/ios/altstore-source.json'
   workflow_dispatch:
+    inputs:
+      release:
+        description: >-
+          Publish this build as a release with this tag (for example ios-v0.1),
+          created at the commit being built. Leave empty for an ordinary build.
+        required: false
+        default: ''
+
+concurrency:
+  # A new push cancels the branch's older run. Release runs for one tag go
+  # one at a time and are never cancelled halfway.
+  group: ${{ inputs.release != '' && format('ios-release-{0}', inputs.release) || format('ios-{0}', github.ref) }}
+  cancel-in-progress: ${{ inputs.release == '' }}
+
+env:
+  # The branch whose builds are published (ios-latest, the source).
+  BUILD_BRANCH: claude/relaxed-ride-h5e19v
+  # The tag a manual run was asked to release; empty for pushes and ordinary runs.
+  RELEASE_TAG: ${{ inputs.release }}
+  # The .ipa files a release gets, space-separated.
+  RELEASE_IPAS: Postal2-iOS-unsigned.ipa
+  # Release title; the tag's version is added after it (ios-v0.1 -> "... v0.1").
+  RELEASE_TITLE: "POSTAL 2 for iOS"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   ipa:
     runs-on: macos-15-intel
+    outputs:
+      build_date: ${{ steps.stamp.outputs.date }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      # Before the build: a release needs the build branch, a usable tag and
+      # notes written for it.
+      - name: Check release tag and notes
+        if: env.RELEASE_TAG != ''
+        run: |
+          set -e
+          if [ "$GITHUB_REF" != "refs/heads/$BUILD_BRANCH" ]; then
+            echo "::error::Releases are made from branch $BUILD_BRANCH only (this run is on $GITHUB_REF)."
+            exit 1
+          fi
+          case "$RELEASE_TAG" in
+            ios-v*) ;;
+            *) echo "::error::Release tag \"$RELEASE_TAG\" should look like ios-v0.1 (ios-v<version>)."; exit 1 ;;
+          esac
+          if ! git check-ref-format "refs/tags/$RELEASE_TAG"; then
+            echo "::error::\"$RELEASE_TAG\" can't be a git tag name."
+            exit 1
+          fi
+          # A tag already there must be on this commit, or the release's .ipa
+          # and its tag's source would differ (publishing doesn't move a tag).
+          REFS=$(git ls-remote origin "refs/tags/$RELEASE_TAG" "refs/tags/$RELEASE_TAG^{}")
+          TAGGED=$(echo "$REFS" | tail -n 1 | cut -f 1)
+          if [ -n "$TAGGED" ] && [ "$TAGGED" != "$GITHUB_SHA" ]; then
+            echo "::error::Tag $RELEASE_TAG is already on commit $TAGGED, not on $GITHUB_SHA (the commit this run builds). Pick a new tag."
+            exit 1
+          fi
+          if ! grep -qxF "### What's in ${RELEASE_TAG}" docs/ios/RELEASE_NOTES.md 2>/dev/null; then
+            echo "::error file=docs/ios/RELEASE_NOTES.md::No \"### What's in ${RELEASE_TAG}\" heading line. Write the release notes for ${RELEASE_TAG}, commit and push them, then run this again."
+            exit 1
+          fi
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -39,11 +124,16 @@ jobs:
           mkdir -p ios/lib
           cp target/aarch64-apple-ios/qa/libpostal2_ios.a ios/lib/libpostal2_ios.a
 
+      # The build stamp: the run number and the date (UTC), also the first
+      # line of the ios-latest release ("Build 12 · 2026-12-25")
       - name: Stamp build number and date
+        id: stamp
         working-directory: ios
         run: |
+          DATE=$(date -u +%F)
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" Info.plist
-          /usr/libexec/PlistBuddy -c "Add :P2BuildDate string $(date -u +%F)" Info.plist
+          /usr/libexec/PlistBuddy -c "Add :P2BuildDate string $DATE" Info.plist
+          echo "date=$DATE" >> "$GITHUB_OUTPUT"
 
       - name: Generate Xcode project
         working-directory: ios
@@ -70,9 +160,308 @@ jobs:
           rm -rf Payload Postal2-iOS-unsigned.ipa
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/Postal2.app Payload/Postal2.app
+          # No game data in the app: none of POSTAL 2's files (packages, maps,
+          # Karma data, the game's own ini/int files) or its folders may be in it
+          BAD=$(find Payload \( -type f \( -iname '*.u' -o -iname '*.ukx' -o -iname '*.utx' -o -iname '*.usx' \
+            -o -iname '*.uax' -o -iname '*.umx' -o -iname '*.unr' -o -iname '*.fuk' -o -iname '*.ka' -o -iname '*.int' \
+            -o -iname '*.upk' -o -iname '*.uz' -o -iname '*.uz2' -o -iname '*.ogg' -o -iname '*.bik' \) \) \
+            -o \( -type d \( -iname 'System' -o -iname 'Maps' -o -iname 'Textures' -o -iname 'Sounds' -o -iname 'StaticMeshes' \
+            -o -iname 'Animations' -o -iname 'Music' -o -iname 'KarmaData' -o -iname 'Movies' -o -iname 'Saves' \) \) )
+          if [ -n "$BAD" ]; then echo "$BAD"; echo "::error::Game data is in the app"; exit 1; fi
+          plutil -p Payload/Postal2.app/Info.plist | grep -E "CFBundle(Identifier|DisplayName|(Short)?Version)|MinimumOSVersion|P2BuildDate"
           zip -qry Postal2-iOS-unsigned.ipa Payload
+          ls -la Postal2-iOS-unsigned.ipa
 
       - uses: actions/upload-artifact@v4
         with:
           name: postal2-ios-ipa
           path: ios/Postal2-iOS-unsigned.ipa
+          if-no-files-found: error
+
+  release:
+    name: ${{ inputs.release != '' && format('Publish release {0}', inputs.release) || 'Publish to "iOS latest" release' }}
+    needs: ipa
+    if: github.ref == 'refs/heads/claude/relaxed-ride-h5e19v'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # The notes (release runs) and the source's script (every run) from the
+      # run's commit. Kept first, as checkout empties the folder it checks out into.
+      - name: Get release notes
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            docs/ios/RELEASE_NOTES.md
+            packaging/ios/update_altstore_source.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: postal2-ios-ipa
+          path: out
+
+      # Pushes and ordinary manual runs; a release run leaves ios-latest alone.
+      - name: Publish to "ios-latest" release
+        id: latest
+        if: env.RELEASE_TAG == ''
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          tag_name: ios-latest
+          target_commitish: ${{ github.sha }}
+          name: POSTAL 2 for iOS, latest build
+          prerelease: false
+          make_latest: true
+          body: |
+            Build ${{ github.run_number }} · ${{ needs.ipa.outputs.build_date }}
+            The newest build of POSTAL 2 for iPhone and iPad, rebuilt after every change (run ${{ github.run_number }}, commit ${{ github.sha }}). Guide: ${{ github.server_url }}/${{ github.repository }}#readme
+            Postal2-iOS-unsigned.ipa is unsigned: install it with SideStore, AltStore, Feather or Sideloadly, then copy the game files from your own POSTAL 2 for PC into Files > On My iPhone > Postal 2 > Postal2. No game data is included.
+            It's new, so please expect bugs. Sorry! Report them at ${{ github.server_url }}/${{ github.repository }}/issues (include game_log.txt from the app's Files folder).
+        files: out/Postal2-iOS-unsigned.ipa
+
+      # The release above doesn't move a tag that is already there
+      # (target_commitish only counts when it creates one), so ios-latest
+      # stayed on the commit of its first build and the release's "Source
+      # code" zips were that old code. Moved here to the commit just built
+      # (the tag only: no push event, no run), then read back to check.
+      # GitHub may refuse this with GITHUB_TOKEN when the workflow files
+      # differ between the tag's old commit and this one (that token never
+      # has the "workflows" permission): if so, the warning and the run's
+      # summary say so with GitHub's answer. always(), as the source step
+      # below: a newer push cancelling the run once the .ipa is out doesn't
+      # stop it. continue-on-error: the release is out either way.
+      - name: Move the ios-latest tag to this commit
+        if: always() && env.RELEASE_TAG == '' && steps.latest.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          failed() {
+            echo "::warning::The ios-latest tag was not moved to ${GITHUB_SHA}: its Source code zips are older code (the .ipa is current). GitHub said: ${ANSWER:-nothing}"
+            {
+              echo "### The ios-latest tag was not moved"
+              echo
+              echo "The .ipa on ios-latest is this build's, but the tag (and so the release's Source code zips) is still on an older commit. GitHub said: ${ANSWER:-nothing}"
+            } >> "$GITHUB_STEP_SUMMARY"
+          }
+          trap failed ERR
+          ANSWER=""
+          if ! ANSWER=$(gh api --method PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/ios-latest" \
+              -f sha="$GITHUB_SHA" -F force=true --jq '.object.sha' 2>&1); then
+            false # the warning above, with GitHub's answer
+          fi
+          NOW=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/ios-latest" --jq '.object.sha')
+          if [ "$NOW" != "$GITHUB_SHA" ]; then
+            ANSWER="the tag reads ${NOW} after the update"
+            false
+          fi
+          echo "ios-latest is now on ${NOW}"
+
+      # The same runs: the AltStore / SideStore source gets this build at the
+      # top, downloading from ios-latest (version and build number: the run's,
+      # rising; size, SHA-256, date), committed to the build branch with GITHUB_TOKEN
+      # ([skip ci], in paths-ignore). The .ipa on ios-latest has already been
+      # replaced, so until this lands, installing from the source fails its
+      # checksum: up to 8 tries, each from the newest build branch (another
+      # push in between: fetched again and the entry made afresh, rather than
+      # a rebase, which would clash on the same lines), and always() so a newer
+      # push cancelling this run doesn't stop it halfway once the .ipa is out.
+      # continue-on-error: the release itself is already out; a failure shows
+      # as a warning and in the run's summary, with what to do.
+      - name: Add this build to the AltStore / SideStore source
+        if: always() && env.RELEASE_TAG == '' && steps.latest.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_BRANCH: ${{ env.BUILD_BRANCH }}
+          BUILD: ${{ github.run_number }}
+          BUILD_DATE: ${{ needs.ipa.outputs.build_date }}
+        run: |
+          set -euo pipefail
+          failed() {
+            echo "::warning::The AltStore / SideStore source was not updated for build ${BUILD}: installs from it fail the checksum until it is. Re-run this run's publish job only if no newer build has come out since (else it puts this older build back)."
+            {
+              echo "### The AltStore / SideStore source was not updated"
+              echo
+              echo "Build ${BUILD} is on ios-latest, but packaging/ios/altstore-source.json still lists the build before it, so installing or updating from the source fails its checksum. If no newer build has come out since, re-run this run's publish job (it uploads the same .ipa and tries the source again); a newer build that gets through fixes it too."
+            } >> "$GITHUB_STEP_SUMMARY"
+          }
+          trap failed ERR
+          SRC="$RUNNER_TEMP/altstore-source"
+          for attempt in 1 2 3; do
+            rm -rf "$SRC"
+            if git clone --quiet --depth 1 --branch "$SOURCE_BRANCH" \
+                "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$SRC"; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then
+              false # gives up (the warning above)
+            fi
+            sleep $((attempt * 10))
+          done
+          git -C "$SRC" config user.name "github-actions[bot]"
+          git -C "$SRC" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          IPAS=()
+          for ipa in $RELEASE_IPAS; do IPAS+=(--ipa "out/$ipa"); done
+          DESC=$(printf 'Build %s · %s: the newest build, rebuilt on every change.\n\nGuide and bug reports: https://github.com/%s#readme' "$BUILD" "$BUILD_DATE" "$GITHUB_REPOSITORY")
+          for attempt in 1 2 3 4 5 6 7 8; do
+            python3 -I packaging/ios/update_altstore_source.py \
+              --source "$SRC/packaging/ios/altstore-source.json" \
+              --tag ios-latest --description "$DESC" "${IPAS[@]}"
+            if git -C "$SRC" diff --quiet; then
+              echo "The source already has build ${BUILD}"
+              break
+            fi
+            git -C "$SRC" commit --quiet -am "iOS: build ${BUILD} in the AltStore / SideStore source [skip ci]"
+            if git -C "$SRC" push --quiet origin "HEAD:${SOURCE_BRANCH}"; then
+              echo "Added build ${BUILD} to the source on ${SOURCE_BRANCH}"
+              break
+            fi
+            if [ "$attempt" = 8 ]; then
+              false # gives up (the warning above)
+            fi
+            echo "Push $attempt failed; trying again from the newest ${SOURCE_BRANCH}"
+            sleep $((attempt * 5))
+            # Someone pushed in between (or the network failed): start again
+            # from the branch's head (never from the unpushed commit: the
+            # entry would look done)
+            for fetch in 1 2 3; do
+              if git -C "$SRC" fetch --quiet --depth 1 origin "$SOURCE_BRANCH"; then
+                break
+              fi
+              if [ "$fetch" = 3 ]; then
+                false # gives up (the warning above)
+              fi
+              sleep 10
+            done
+            git -C "$SRC" reset --quiet --hard FETCH_HEAD
+          done
+          rm -rf "$SRC"
+
+      # Release runs: only the .ipa files in RELEASE_IPAS, the title and whether
+      # it's a prerelease (a '-' in the version, after the "ios-").
+      - name: Prepare release
+        id: rel
+        if: env.RELEASE_TAG != ''
+        run: |
+          set -e
+          if ! grep -qxF "### What's in ${RELEASE_TAG}" docs/ios/RELEASE_NOTES.md; then
+            echo "::error file=docs/ios/RELEASE_NOTES.md::No \"### What's in ${RELEASE_TAG}\" heading line."
+            exit 1
+          fi
+          mkdir release
+          for ipa in $RELEASE_IPAS; do
+            if [ ! -f "out/$ipa" ]; then
+              echo "::error::$ipa (in RELEASE_IPAS) wasn't built."
+              exit 1
+            fi
+            cp "out/$ipa" release/
+          done
+          ls -la release
+          VERSION=${RELEASE_TAG#ios-}
+          case "$VERSION" in
+            *-*) PRERELEASE=true; LATEST=false ;;
+            *) PRERELEASE=false; LATEST=true ;;
+          esac
+          echo "Release \"$RELEASE_TITLE $VERSION\", prerelease $PRERELEASE, latest $LATEST"
+          { echo "Build ${{ github.run_number }} · ${{ needs.ipa.outputs.build_date }}"; echo; cat docs/ios/RELEASE_NOTES.md; } > release-notes.md
+          {
+            echo "name=$RELEASE_TITLE $VERSION"
+            echo "prerelease=$PRERELEASE"
+            echo "latest=$LATEST"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Publish release for the tag
+        if: env.RELEASE_TAG != ''
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          # Creates the tag at the commit this run built (left out, GitHub would
+          # put a new tag on the default branch, master)
+          tag_name: ${{ env.RELEASE_TAG }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ steps.rel.outputs.name }}
+          body_path: release-notes.md
+          prerelease: ${{ steps.rel.outputs.prerelease }}
+          make_latest: ${{ steps.rel.outputs.latest }}
+          files: release/*.ipa
+          fail_on_unmatched_files: true
+
+      # The AltStore / SideStore source (packaging/ios/altstore-source.json)
+      # gets the release just published: a new entry with the size, SHA-256,
+      # date, download link and a summary of the notes
+      # (packaging/ios/update_altstore_source.py), committed to the build branch
+      # (the source's address points there). It's a commit by GITHUB_TOKEN marked [skip ci], and the file
+      # is in paths-ignore, so it starts no build. Up to 8 tries, each from
+      # the newest build branch. continue-on-error: if anything here fails, the
+      # release (already out) still counts; the failure shows as a warning
+      # and in the run's summary.
+      - name: Add the release to the AltStore / SideStore source
+        if: env.RELEASE_TAG != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_BRANCH: ${{ env.BUILD_BRANCH }}
+        run: |
+          set -euo pipefail
+          failed() {
+            echo "::warning::The AltStore / SideStore source was not updated for ${RELEASE_TAG}. The release itself is published; re-run this run's publish job, or add it to packaging/ios/altstore-source.json by hand."
+            {
+              echo "### The AltStore / SideStore source was not updated"
+              echo
+              echo "${RELEASE_TAG} is published, but packaging/ios/altstore-source.json doesn't list it yet. Re-run this run's publish job, or add it to the source by hand."
+            } >> "$GITHUB_STEP_SUMMARY"
+          }
+          trap failed ERR
+          SRC="$RUNNER_TEMP/altstore-source"
+          for attempt in 1 2 3; do
+            rm -rf "$SRC"
+            if git clone --quiet --depth 1 --branch "$SOURCE_BRANCH" \
+                "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$SRC"; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then
+              false # gives up (the warning above)
+            fi
+            sleep $((attempt * 10))
+          done
+          git -C "$SRC" config user.name "github-actions[bot]"
+          git -C "$SRC" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          IPAS=()
+          for ipa in $RELEASE_IPAS; do IPAS+=(--ipa "release/$ipa"); done
+          for attempt in 1 2 3 4 5 6 7 8; do
+            # The script and the notes come from the commit just built; the
+            # source file from the newest build branch
+            python3 -I packaging/ios/update_altstore_source.py \
+              --source "$SRC/packaging/ios/altstore-source.json" \
+              --tag "$RELEASE_TAG" --notes docs/ios/RELEASE_NOTES.md "${IPAS[@]}"
+            if git -C "$SRC" diff --quiet; then
+              echo "The source already has ${RELEASE_TAG}"
+              break
+            fi
+            git -C "$SRC" commit --quiet -am "iOS: add ${RELEASE_TAG} to the AltStore / SideStore source [skip ci]"
+            if git -C "$SRC" push --quiet origin "HEAD:${SOURCE_BRANCH}"; then
+              echo "Added ${RELEASE_TAG} to the source on ${SOURCE_BRANCH}"
+              break
+            fi
+            if [ "$attempt" = 8 ]; then
+              false # gives up (the warning above)
+            fi
+            echo "Push $attempt failed; trying again from the newest ${SOURCE_BRANCH}"
+            sleep $((attempt * 5))
+            # Someone pushed in between (or the network failed): start again
+            # from the branch's head (never from the unpushed commit: the
+            # entry would look done)
+            for fetch in 1 2 3; do
+              if git -C "$SRC" fetch --quiet --depth 1 origin "$SOURCE_BRANCH"; then
+                break
+              fi
+              if [ "$fetch" = 3 ]; then
+                false # gives up (the warning above)
+              fi
+              sleep 10
+            done
+            git -C "$SRC" reset --quiet --hard FETCH_HEAD
+          done
+          rm -rf "$SRC"

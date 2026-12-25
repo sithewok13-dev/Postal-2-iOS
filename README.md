@@ -1,16 +1,48 @@
-# POSTAL 2 for iOS
+# POSTAL 2 for iPhone and iPad
 
-An unofficial native iPhone and iPad port of POSTAL 2, built with Rust, Bevy and Metal.
-This repository contains the port source code. Game data is not included.
+Play **POSTAL 2** on iPhone and iPad, with touch controls. It's an unofficial native port: the game rebuilt in Rust with [Bevy](https://bevyengine.org), drawn with Metal, made by [erdogan-k](https://github.com/erdogan-k/Postal-2-iOS). It reads the game files from your own copy of POSTAL 2. The app is called **Postal 2**.
 
-[Download the latest iOS release](https://github.com/erdogan-k/Postal-2-iOS/releases/latest)
+<!-- Screenshots go here (docs/screenshots/). -->
 
-## Install
+**You need your own copy of the game. Game data is not included.** Buy POSTAL 2 on [Steam](https://store.steampowered.com/app/223470/) or [GOG](https://www.gog.com/game/postal_2), then copy its files from your PC to your iPhone or iPad.
 
-1. Download the unsigned IPA from Releases and install it using your preferred iOS sideloading method.
-2. Open the app once. In Files, open **On My iPhone / Postal 2 / Postal2**.
-3. Copy the game data from your own POSTAL 2 PC installation into that folder. Keep the original `System`, `Maps`, `Textures`, `Sounds`, `StaticMeshes`, `Animations`, `Music` and `KarmaData` directories.
-4. Open the app again.
+## Download and install
+
+**[Download the app (Postal2-iOS-unsigned.ipa)](https://github.com/sithewok13-dev/Postal-2-iOS/releases/latest)**: the newest build, rebuilt on every change.
+
+You need an iPhone or iPad with iOS 16 or newer. The app isn't on the App Store, so you install it yourself ("sideloading"). Pick one way:
+
+- **SideStore or AltStore (easiest).** On your iPhone, tap **[Add to SideStore](https://sithewok13-dev.github.io/postal-2/#add-sidestore)** or **[Add to AltStore](https://sithewok13-dev.github.io/postal-2/#add-altstore)**, then install Postal 2 from there. Updates come the same way.
+- **Feather, Sideloadly or another signing tool.** Download `Postal2-iOS-unsigned.ipa` from the [releases page](https://github.com/sithewok13-dev/Postal-2-iOS/releases/latest) and sign it with your tool.
+- **The source by hand.** In SideStore, AltStore or Feather, go to *Sources*, tap **+**, and paste this address:
+
+  ```
+  https://raw.githubusercontent.com/sithewok13-dev/Postal-2-iOS/refs/heads/claude/relaxed-ride-h5e19v/packaging/ios/altstore-source.json
+  ```
+
+AltStore here means AltStore Classic; AltStore PAL can't install it.
+
+Then add your game files:
+
+1. Open the app once. In Files, open **On My iPhone / Postal 2 / Postal2**.
+2. Copy the game data from your own POSTAL 2 PC installation into that folder. Keep the original `System`, `Maps`, `Textures`, `Sounds`, `StaticMeshes`, `Animations`, `Music` and `KarmaData` directories.
+3. Open the app again.
+
+## Sorry about the bugs
+
+This port is new, so please expect bugs. Sorry about them! Back up your saves (the `Save` folder in the app's folder in Files) before you update or reinstall.
+
+Found a bug? Please [report it here](https://github.com/sithewok13-dev/Postal-2-iOS/issues) and say what you were doing. Include `game_log.txt` from the app's folder in Files if you can.
+
+## Thanks
+
+This port stands on the work of many people. Thank you!
+
+- **[erdogan-k](https://github.com/erdogan-k)**, who made this iOS port ([erdogan-k/Postal-2-iOS](https://github.com/erdogan-k/Postal-2-iOS)): POSTAL 2 rebuilt natively for iPhone and iPad, with its own script interpreter, physics, sound and renderer.
+- **Running With Scissors** (Vince Desi and the whole team), for making POSTAL 2.
+- **[Bevy](https://bevyengine.org)** and its contributors, the engine the app is built on, with [wgpu](https://wgpu.rs) (Metal) and [winit](https://github.com/rust-windowing/winit).
+- **The Rust community**, and the crates the code uses: [rodio](https://github.com/RustAudio/rodio) and [lewton](https://github.com/RustAudio/lewton) for sound and music, [glam](https://github.com/bitshifter/glam-rs), [rayon](https://github.com/rayon-rs/rayon), [mimalloc](https://github.com/microsoft/mimalloc), [png](https://github.com/image-rs/image-png), [foldhash](https://github.com/orlp/foldhash) and [thiserror](https://github.com/dtolnay/thiserror).
+- **[XcodeGen](https://github.com/yonaskolb/XcodeGen)**, which makes the Xcode project.
 
 ## Controls
 
@@ -36,18 +68,19 @@ This repository contains the port source code. Game data is not included.
 
 ## Build
 
-Run the **ios** workflow under GitHub Actions. It builds an unsigned ARM64 IPA on macOS and uploads it as the `postal2-ios-ipa` artifact.
+Run the **ios** workflow under GitHub Actions. It builds an unsigned ARM64 IPA on macOS and uploads it as the `postal2-ios-ipa` artifact. Every push to the build branch (`claude/relaxed-ride-h5e19v`) also publishes the IPA on the [ios-latest release](https://github.com/sithewok13-dev/Postal-2-iOS/releases/latest) and adds it to the SideStore / AltStore source (`packaging/ios/altstore-source.json`). The build fails if any game data ended up in the app.
 
 ## Repository layout
 
 - `ios/` — iOS app, XcodeGen configuration, app icon and touch assets
 - `crates/p2ios/` — iOS entry point
 - `crates/` — shared Rust game and engine modules
-- `.github/workflows/ios.yml` — iOS build workflow
+- `.github/workflows/ios.yml` — iOS build and publish workflow
+- `packaging/ios/` — the SideStore / AltStore source and the script that adds each build to it
 
 ## Troubleshooting
 
-For crashes, include `game_log.txt` from the app's Files folder when reporting an issue.
+For crashes, include `game_log.txt` from the app's Files folder when [reporting an issue](https://github.com/sithewok13-dev/Postal-2-iOS/issues).
 Changes made in the tray are kept in `touch_layout.txt` in the same folder. Delete it and reopen the app to go back to the normal controls.
 
 POSTAL 2 is a trademark of Running With Scissors. You must provide your own legally obtained game data.

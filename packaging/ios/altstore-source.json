@@ -1,0 +1,31 @@
+{
+  "name": "POSTAL 2 for iOS (unofficial)",
+  "identifier": "io.github.sithewok13-dev.postal-2-ios",
+  "subtitle": "POSTAL 2 on iPhone and iPad",
+  "description": "An unofficial native port of POSTAL 2 to iPhone and iPad, with touch controls, made by erdogan-k in Rust with Bevy and Metal. You need the game files from your own copy of POSTAL 2 for PC; none are included.\n\nGuide and bug reports: https://github.com/sithewok13-dev/Postal-2-iOS",
+  "iconURL": "https://raw.githubusercontent.com/sithewok13-dev/Postal-2-iOS/refs/heads/claude/relaxed-ride-h5e19v/docs/icon.png",
+  "website": "https://github.com/sithewok13-dev/Postal-2-iOS",
+  "tintColor": "#b3121b",
+  "apps": [
+    {
+      "name": "Postal 2",
+      "bundleIdentifier": "com.postal2.ios",
+      "developerName": "erdogan-k, sithewok13-dev",
+      "subtitle": "POSTAL 2, native, with touch controls",
+      "localizedDescription": "An unofficial native port of POSTAL 2 to iPhone and iPad, made by erdogan-k: the game rebuilt in Rust with Bevy, drawn with Metal. It reads the game files from your own copy of POSTAL 2.\n\n- Touch controls made for the game, or a game controller\n- A weapon wheel, quick save and quick load\n- A cheat button, a camera for photos and selfies\n- Gyro aiming if you like it, 60 or 120 frames a second\n\nYou need your own copy of POSTAL 2 for PC. No game data is included. Open the app once, then copy the game's System, Maps, Textures, Sounds, StaticMeshes, Animations, Music and KarmaData folders into Files > On My iPhone > Postal 2 > Postal2, and open it again.\n\nIt's new, so please expect bugs. Sorry! Report them at https://github.com/sithewok13-dev/Postal-2-iOS/issues\n\nThank you to erdogan-k, who made this iOS port, to Running With Scissors for POSTAL 2, and to Bevy and the Rust community.\n\nPOSTAL 2 is a trademark of Running With Scissors. Not affiliated with or endorsed by Running With Scissors.",
+      "iconURL": "https://raw.githubusercontent.com/sithewok13-dev/Postal-2-iOS/refs/heads/claude/relaxed-ride-h5e19v/docs/icon.png",
+      "tintColor": "#b3121b",
+      "category": "games",
+      "screenshots": [],
+      "versions": [],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSMotionUsageDescription": "Aim by turning the phone, when GYRO is on.",
+          "NSPhotoLibraryAddUsageDescription": "Save the pictures you take with CAMERA."
+        }
+      }
+    }
+  ],
+  "news": []
+}
