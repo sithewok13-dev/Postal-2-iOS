@@ -1962,7 +1962,7 @@ pub(crate) fn overlay_system(
         // (its label's strength is 0: the picture goes by the button's)
         let b = ctl.layout.button(Action::Cheat).map_or(1.0, |b| b.opacity);
         let shown = ctl.layout.button(Action::Cheat).is_some_and(|b| b.visible);
-        let strong = if ctl.edit { if shown { 1.0 } else { 0.35 } } else { ctl.layout.fade * b * if ctl.cheat_on || l.hold > 0.0 { 1.0 } else { 0.9 } };
+        let strong = if ctl.edit { if shown { 1.0 } else { 0.35 } } else { ctl.layout.fade * b };
         let color = Color::WHITE.with_alpha(if on { strong } else { 0.0 });
         if image.color != color {
             image.color = color;
