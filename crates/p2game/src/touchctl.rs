@@ -227,6 +227,8 @@ pub(crate) struct OpenCheats {
 pub(crate) enum CheatAsk {
     /// Held: the main cheat on or off.
     Main,
+    /// The button was switched on in the tray: the main cheat on with it.
+    On,
     Switch(Switch),
     /// The button was hidden: everything off.
     Off,
@@ -644,10 +646,11 @@ impl TouchCtl {
                 if self.layout.cheat && self.custom {
                     // Another button may have moved to its place.
                     self.settle(Some(Action::Cheat));
-                } else if !self.layout.cheat {
-                    self.cheat_ask = Some(CheatAsk::Off);
                 }
-                self.say(if self.layout.cheat { "CHEAT button shown" } else { "CHEAT button hidden, cheats off" });
+                self.cheat_ask = Some(if self.layout.cheat { CheatAsk::On } else { CheatAsk::Off });
+                if !self.layout.cheat {
+                    self.say("CHEAT button hidden, cheats off");
+                }
             }
             Action::Run => {
                 self.layout.always_run = !self.layout.always_run;
@@ -2420,13 +2423,14 @@ mod tests {
     }
 
     #[test]
-    fn hiding_cheat_turns_everything_off() {
+    fn the_trays_cheat_shows_it_switched_on_and_hides_it_with_everything_off() {
         let mut r = Rig::new();
         r.ctl.use_tray(Action::Cheats);
         assert_eq!(r.ctl.cheat_ask.take(), Some(CheatAsk::Off));
         assert!(!r.ctl.layout.button(Action::Cheat).unwrap().visible);
         r.ctl.use_tray(Action::Cheats);
-        assert!(r.ctl.cheat_ask.is_none() && r.ctl.layout.button(Action::Cheat).unwrap().visible);
+        assert_eq!(r.ctl.cheat_ask.take(), Some(CheatAsk::On));
+        assert!(r.ctl.layout.button(Action::Cheat).unwrap().visible);
     }
 
     #[test]

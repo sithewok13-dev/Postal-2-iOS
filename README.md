@@ -23,7 +23,7 @@ This repository contains the port source code. Game data is not included.
 - **SAVE / LOAD:** tap for the game's own save or load page. Hold for a moment (a ring fills) to quick save or quick load. Slide off to cancel.
 - **MENU:** tap for the game menu. Hold for the tray:
   - BUTTONS: a panel with OPACITY, a slider for how strong the controls are drawn, and MOVE & SIZE. Hold for full opacity and every button back in its place and size.
-  - CHEAT: show or hide that button.
+  - CHEAT: show that button and turn the cheats on, or hide it and turn them all off.
   - FPS: show the frame rate; hold for 60 or 120.
   - GYRO: aim by turning the phone, off, while touching or always; hold for its speed.
   - LOOK: look speed; hold for normal.

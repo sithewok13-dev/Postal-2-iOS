@@ -244,8 +244,8 @@ pub(crate) fn ui_frame(
     ui.front.stick = touch.pad.walk.into();
     crate::keyboard::before(&mut touch, &touches, &mut sim, &mut events, &mut typed);
     match touch.cheat_ask.take() {
-        Some(CheatAsk::Main) => {
-            let on = !ui.cheats.main_on();
+        Some(ask @ (CheatAsk::Main | CheatAsk::On)) => {
+            let on = ask == CheatAsk::On || !ui.cheats.main_on();
             ui.cheats.set_main(&mut sim, on);
             if ui.cheats.main_on() {
                 touch.burst = crate::touchctl::BURST_SECS;
