@@ -25,6 +25,9 @@ pub(crate) struct Pages {
     quiet: f32,
     /// Hurrying, by this much so far.
     ahead: Option<f32>,
+    /// It was run ahead as far as it goes and never came to wait: from here a tap closes it as soon
+    /// as it takes one.
+    restless: bool,
 }
 
 fn on(vm: &Vm, o: ObjId, name: &str) -> bool {
@@ -67,7 +70,7 @@ impl Pages {
         };
         let mut waits = self.waits(vm, p, dt);
         if tapped && self.ahead.is_none() {
-            if waits {
+            if waits || self.restless && !on(vm, p, "bDelayedGoto") {
                 return Some(end_key(vm, p));
             }
             self.ahead = Some(0.0);
@@ -77,6 +80,7 @@ impl Pages {
             if waits || ahead >= FURTHEST {
                 report(&format!("screen: {} hurried by {ahead:.1} s, now in {}{}", vm.classes[vm.objects[p].class].name, vm.state_name(p), if waits { "" } else { ", still busy" }));
                 self.ahead = None;
+                self.restless = !waits;
                 return None;
             }
             step(vm, p);
@@ -157,5 +161,42 @@ mod tests {
             p.frame(&mut vm, pc, 0.016, false, &mut |_, _| {});
         }
         assert!(p.ahead.is_none());
+    }
+
+    /// Pages of every sort, tapped once a second: each is closed in the end, by one press.
+    #[test]
+    fn tapping_gets_through_any_page() {
+        for seed in 0..300u32 {
+            let (mut vm, pc, s) = map(&format!("any{seed}"));
+            let mut n = seed.wrapping_mul(2654435761) | 1;
+            let mut rnd = |to: u32| {
+                n ^= n << 13;
+                n ^= n >> 17;
+                n ^= n << 5;
+                n % to
+            };
+            // How long it writes, how long each errand takes, and what it does once done: rests, shows
+            // its message, or goes on changing with or without a delay in between.
+            let (busy, each, then) = (rnd(40) as f32 * 0.5, 0.2 + rnd(40) as f32 * 0.1, rnd(4));
+            let own = move |vm: &mut Vm, s: ObjId, dt: f32| {
+                let t = vm.get_prop(s, "Clock").unwrap().as_float() + dt;
+                vm.set_prop(s, "Clock", Value::Float(t));
+                let writing = t < busy;
+                if writing || then >= 2 {
+                    vm.set_prop(s, "RevealErrand", Value::Int((t / each.min(if writing { 9.0 } else { 0.2 })) as i32));
+                }
+                vm.set_prop(s, "bDelayedGoto", Value::Bool(writing || then == 3 && t % 1.3 < 0.6));
+                vm.set_prop(s, "bShowMsg", Value::Bool(!writing && then == 1));
+            };
+            let mut p = Pages::default();
+            let dt = 1.0 / 60.0;
+            let closed = (0..60 * 60).find(|f| {
+                own(&mut vm, s, dt);
+                let key = p.frame(&mut vm, pc, dt, f % 61 == 60, &mut |vm, s| own(vm, s, STEP));
+                assert!(key.is_none() || !on(&vm, s, "bDelayedGoto"), "{seed}: pressed while it was on its way");
+                key.is_some()
+            });
+            assert!(closed.is_some_and(|f| f < 60 * 20), "{seed}: {busy} {each} {then} {closed:?}");
+        }
     }
 }

@@ -1849,7 +1849,7 @@ fn look_of(ctl: &TouchCtl, part: OverlayPart) -> Option<Look> {
             let e = EditBar::new(s);
             slab(Vec2::new(e.x + EditBar::W * 0.5, e.y), Vec2::new(EditBar::W, EditBar::H), 0.6)
         }),
-        OverlayPart::PanelBack => ctl.panel().map(|g| slab(Vec2::new(g.x + ButtonsPanel::W * 0.5, g.y + ButtonsPanel::H * 0.5), Vec2::new(ButtonsPanel::W, ButtonsPanel::H), 0.7)),
+        OverlayPart::PanelBack => ctl.panel().map(|g| slab(Vec2::new(g.x + ButtonsPanel::W * 0.5, g.y + ButtonsPanel::H * 0.5), Vec2::new(ButtonsPanel::W, ButtonsPanel::H), 0.92)),
         OverlayPart::MoveSize => ctl.panel().map(|g| {
             let (x, y, w, h) = g.move_size();
             let under = ctl.fingers.values().any(|f| f.zone == Zone::Panel(PanelPart::MoveSize) && ctl.panel_part(f.last) == Some(PanelPart::MoveSize));

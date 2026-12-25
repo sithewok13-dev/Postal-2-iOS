@@ -1079,7 +1079,16 @@ mod tests {
             s(852.0, 393.0, 59.0, 21.0),  // 15
             s(874.0, 402.0, 62.0, 21.0),  // 16 Pro
             s(956.0, 440.0, 62.0, 21.0),  // 16 Pro Max
+            s(736.0, 414.0, 0.0, 0.0),    // 8 Plus
+            s(844.0, 390.0, 47.0, 21.0),  // 14
+            s(896.0, 414.0, 48.0, 21.0),  // 11
+            s(926.0, 428.0, 47.0, 21.0),  // 14 Plus
+            s(912.0, 420.0, 68.0, 21.0),  // Air
+            s(1133.0, 744.0, 0.0, 20.0),  // iPad mini
+            s(1080.0, 810.0, 0.0, 0.0),   // iPad with a home button
             s(1180.0, 820.0, 0.0, 20.0),  // iPad
+            s(1376.0, 1032.0, 0.0, 20.0), // iPad Pro 13
+            Screen { w: 1210.0, h: 834.0, left: 0.0, right: 0.0, top: 32.0, bottom: 20.0 },
         ]
     }
 
@@ -1090,7 +1099,7 @@ mod tests {
             let c: Vec<_> = l.buttons.iter().filter(|b| b.visible).map(|b| (b.action, b.x * s.w, b.y * s.h, b.size * s.min_side() * 0.5)).collect();
             for (i, a) in c.iter().enumerate() {
                 assert!(s.fits(a.1, a.2, a.3), "{:?} off the safe area on {s:?}", a.0);
-                assert!(a.0 == Action::Pause || a.1 - a.3 > s.w * STICK_ZONE || a.2 < 60.0, "{:?} in the stick's zone on {s:?}", a.0);
+                assert!(a.0 == Action::Pause || a.1 - a.3 > s.w * STICK_ZONE || a.2 < s.top + 60.0, "{:?} in the stick's zone on {s:?}", a.0);
                 for b in &c[i + 1..] {
                     assert!((a.1 - b.1).hypot(a.2 - b.2) >= a.3 + b.3 + GAP, "{:?} over {:?} on {s:?}", a.0, b.0);
                 }
