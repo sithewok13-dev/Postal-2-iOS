@@ -19,7 +19,7 @@ This repository contains the port source code. Game data is not included.
 - **The game's icons at the top are buttons:** weapon (tap for the next; slide from it for the weapon wheel and lift on a weapon, or hold it and tap one), item (tap to use it, hold for the next one) and heart (tap to heal).
 - **CHEAT (the Dude's face at the top):** hold for god mode, all weapons and endless ammo; hold again to end them. Tap for more: noclip, ignored, slow motion, low gravity, freeze people and third person. These end with the level. All weapons, ammo, medkits and body armor can also be had one at a time. GO TO A DAY OR LEVEL lists the days and the installed maps. CONSOLE is the game's console, for typing codes.
 - **CAMERA (beside MAP):** tap for a photo without controls or HUD, hold for a selfie, slide sideways and hold for a burst, slide down to stop the world and fly round it (X goes back). Pictures go to Photos.
-- **Scenes and screens:** tap to skip the ones the game lets you skip.
+- **Scenes and screens:** tap to skip the ones the game lets you skip. On the map, a tap finishes the writing and the next one closes it.
 - **SAVE / LOAD:** tap for the game's own save or load page. Hold for a moment (a ring fills) to quick save or quick load. Slide off to cancel.
 - **MENU:** tap for the game menu. Hold for the tray:
   - BUTTONS: a panel with OPACITY, a slider for how strong the controls are drawn, and MOVE & SIZE. Hold for full opacity and every button back in its place and size.

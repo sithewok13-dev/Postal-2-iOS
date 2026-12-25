@@ -60,6 +60,8 @@ mod pad;
 mod camera;
 #[path = "../../p2game/src/resume.rs"]
 mod resume;
+#[path = "../../p2game/src/screens.rs"]
+mod screens;
 #[path = "../../p2game/src/levels.rs"]
 mod levels;
 #[path = "../../p2game/src/keyboard.rs"]

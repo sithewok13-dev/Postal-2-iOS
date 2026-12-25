@@ -40,6 +40,7 @@ pub(crate) struct UiState {
     /// Stage screenshots still to take: (frames to wait, stage name).
     pub(crate) shots: Vec<(u32, String)>,
     cheats: crate::cheats::Cheats,
+    pages: crate::screens::Pages,
 }
 
 pub(crate) struct UiPlugin;
@@ -80,7 +81,7 @@ pub(crate) fn install(app: &mut App, sim: &mut Sim, game_root: &std::path::Path)
         .add_systems(bevy::prelude::Update, crate::perflog::render_tune);
     app.add_systems(bevy::prelude::Update, (crate::levels::levels_system, crate::resume::continue_system).after(ui_frame));
     crate::camera::install(app);
-    app.add_plugins(CanvasPlugin { lib, clear: None }).insert_non_send(UiState { front, smoke, shots: Vec::new(), cheats: Default::default() });
+    app.add_plugins(CanvasPlugin { lib, clear: None }).insert_non_send(UiState { front, smoke, shots: Vec::new(), cheats: Default::default(), pages: Default::default() });
     // Draw touch controls after the canvas and all gameplay cameras.
     if cfg!(any(target_os = "android", target_os = "ios")) {
         app.world_mut().spawn((
@@ -302,20 +303,13 @@ pub(crate) fn ui_frame(
     // Whether the menu's own click handling ran on what was tapped.
     CLICKED.with(|c| c.borrow_mut().clear());
     events.extend(touched.events);
-    // Full-screen script screens (the map) close with their end key; a tap on one sends it.
-    if had_touch_release {
-        let vm = &sim.game.world.vm;
-        if let Some(pc) = sim.game.player_controller {
-            let screen = vm.get_prop(pc, "CurrentScreen").and_then(|v| v.as_obj()).filter(|&s| vm.get_prop(s, "bIsRunning").is_some_and(|v| v.as_bool()));
-            // (not while it is on its way out: another press puts that off)
-            if let Some(s) = screen.filter(|&s| !vm.get_prop(s, "bDelayedGoto").is_some_and(|v| v.as_bool())) {
-                let key = match vm.get_prop(s, "EndKeys") {
-                    Some(uscript::vm::Value::Array(k)) if !k.is_empty() => p2input::Key(k[0].as_int() as u8),
-                    _ => p2input::Key::ENTER,
-                };
-                events.push(p2input::bevy_map::InputEvent { key, action: p2input::Action::Press, delta: 0.0 });
-                events.push(p2input::bevy_map::InputEvent { key, action: p2input::Action::Release, delta: 0.0 });
-            }
+    // A tap on a full-screen page (the map) finishes or closes it.
+    if let Some(pc) = sim.game.player_controller {
+        let vm = &mut sim.game.world.vm;
+        let menu = ui.front.host.as_ref().is_some_and(|h| h.menu_active(vm));
+        if let Some(key) = ui.pages.frame(vm, pc, dt, had_touch_release && !menu, &mut crate::screens::step) {
+            events.push(p2input::bevy_map::InputEvent { key, action: p2input::Action::Press, delta: 0.0 });
+            events.push(p2input::bevy_map::InputEvent { key, action: p2input::Action::Release, delta: 0.0 });
         }
     }
     if let Some(p) = touched.mouse {

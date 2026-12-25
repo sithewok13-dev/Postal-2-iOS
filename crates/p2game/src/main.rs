@@ -62,6 +62,7 @@ mod gyro;
 mod pad;
 mod camera;
 mod resume;
+mod screens;
 mod levels;
 mod keyboard;
 mod perflog;
