@@ -81,13 +81,13 @@
       "versions": [
         {
           "version": "0.1.0",
-          "buildVersion": "9",
-          "marketingVersion": "build 9",
-          "date": "2026-12-26T00:09:23Z",
-          "localizedDescription": "Build 9 · 2026-12-26: the newest build, rebuilt on every change.\n\nGuide and bug reports: https://github.com/sithewok13-dev/Postal-2-iOS#readme",
+          "buildVersion": "10",
+          "marketingVersion": "build 10",
+          "date": "2026-12-26T00:49:41Z",
+          "localizedDescription": "Build 10 · 2026-12-26: the newest build, rebuilt on every change.\n\nGuide and bug reports: https://github.com/sithewok13-dev/Postal-2-iOS#readme",
           "downloadURL": "https://github.com/sithewok13-dev/Postal-2-iOS/releases/download/ios-latest/Postal2-iOS-unsigned.ipa",
-          "size": 38238039,
-          "sha256": "29fb88de14e7a6e495297e69d557535b5a876bd8bc57acb1ea07a2d0412435c4",
+          "size": 38238040,
+          "sha256": "c6bd4fc8aab7b329a8a0c9a326eaacedf47468df2aa831e26d45ef02fbe8befb",
           "minOSVersion": "16.0"
         }
       ],
@@ -99,10 +99,10 @@
         }
       },
       "version": "0.1.0",
-      "versionDate": "2026-12-26T00:09:23Z",
-      "versionDescription": "Build 9 · 2026-12-26: the newest build, rebuilt on every change.\n\nGuide and bug reports: https://github.com/sithewok13-dev/Postal-2-iOS#readme",
+      "versionDate": "2026-12-26T00:49:41Z",
+      "versionDescription": "Build 10 · 2026-12-26: the newest build, rebuilt on every change.\n\nGuide and bug reports: https://github.com/sithewok13-dev/Postal-2-iOS#readme",
       "downloadURL": "https://github.com/sithewok13-dev/Postal-2-iOS/releases/download/ios-latest/Postal2-iOS-unsigned.ipa",
-      "size": 38238039
+      "size": 38238040
     }
   ],
   "news": []
