@@ -2,7 +2,11 @@
 
 Play **POSTAL 2** on iPhone and iPad, with touch controls. It's an unofficial native port: the game rebuilt in Rust with [Bevy](https://bevyengine.org), drawn with Metal, made by [erdogan-k](https://github.com/erdogan-k/Postal-2-iOS). It reads the game files from your own copy of POSTAL 2. The app is called **Postal 2**.
 
-<!-- Screenshots go here (docs/screenshots/). -->
+<a href="docs/screenshots/01-paradise-street.jpg"><img src="https://raw.githubusercontent.com/sithewok13-dev/Postal-2-iOS/refs/heads/claude/relaxed-ride-h5e19v/docs/screenshots/01-paradise-street.jpg" width="100%" alt="A street in Paradise at sunset: people in Santa hats run past a parked car as the Dude holds his pistol"></a>
+<a href="docs/screenshots/02-corner-store.jpg"><img src="https://raw.githubusercontent.com/sithewok13-dev/Postal-2-iOS/refs/heads/claude/relaxed-ride-h5e19v/docs/screenshots/02-corner-store.jpg" width="49%" alt="Inside a corner store: customers wait at the caged counter, shelves of snacks behind them"></a>
+<a href="docs/screenshots/04-paradise-mall.jpg"><img src="https://raw.githubusercontent.com/sithewok13-dev/Postal-2-iOS/refs/heads/claude/relaxed-ride-h5e19v/docs/screenshots/04-paradise-mall.jpg" width="49%" alt="The Paradise Mall atrium, with fountains, palm trees and a bookstore"></a>
+
+More screenshots: [docs/screenshots](docs/screenshots/).
 
 **You need your own copy of the game. Game data is not included.** Buy POSTAL 2 on [Steam](https://store.steampowered.com/app/223470/) or [GOG](https://www.gog.com/game/postal_2), then copy its files from your PC to your iPhone or iPad.
 

@@ -16,7 +16,68 @@
       "iconURL": "https://raw.githubusercontent.com/sithewok13-dev/Postal-2-iOS/refs/heads/claude/relaxed-ride-h5e19v/docs/icon.png",
       "tintColor": "#b3121b",
       "category": "games",
-      "screenshots": [],
+      "screenshots": [
+        {
+          "imageURL": "https://raw.githubusercontent.com/sithewok13-dev/Postal-2-iOS/refs/heads/claude/relaxed-ride-h5e19v/docs/screenshots/01-paradise-street.jpg",
+          "width": 1600,
+          "height": 739
+        },
+        {
+          "imageURL": "https://raw.githubusercontent.com/sithewok13-dev/Postal-2-iOS/refs/heads/claude/relaxed-ride-h5e19v/docs/screenshots/02-corner-store.jpg",
+          "width": 1600,
+          "height": 739
+        },
+        {
+          "imageURL": "https://raw.githubusercontent.com/sithewok13-dev/Postal-2-iOS/refs/heads/claude/relaxed-ride-h5e19v/docs/screenshots/03-rws-offices.jpg",
+          "width": 1600,
+          "height": 739
+        },
+        {
+          "imageURL": "https://raw.githubusercontent.com/sithewok13-dev/Postal-2-iOS/refs/heads/claude/relaxed-ride-h5e19v/docs/screenshots/04-paradise-mall.jpg",
+          "width": 1600,
+          "height": 739
+        },
+        {
+          "imageURL": "https://raw.githubusercontent.com/sithewok13-dev/Postal-2-iOS/refs/heads/claude/relaxed-ride-h5e19v/docs/screenshots/05-library.jpg",
+          "width": 1600,
+          "height": 739
+        },
+        {
+          "imageURL": "https://raw.githubusercontent.com/sithewok13-dev/Postal-2-iOS/refs/heads/claude/relaxed-ride-h5e19v/docs/screenshots/06-dudes-trailer.jpg",
+          "width": 1600,
+          "height": 739
+        },
+        {
+          "imageURL": "https://raw.githubusercontent.com/sithewok13-dev/Postal-2-iOS/refs/heads/claude/relaxed-ride-h5e19v/docs/screenshots/07-rws-arcade.jpg",
+          "width": 1600,
+          "height": 739
+        },
+        {
+          "imageURL": "https://raw.githubusercontent.com/sithewok13-dev/Postal-2-iOS/refs/heads/claude/relaxed-ride-h5e19v/docs/screenshots/08-suburbs-street.jpg",
+          "width": 1600,
+          "height": 739
+        },
+        {
+          "imageURL": "https://raw.githubusercontent.com/sithewok13-dev/Postal-2-iOS/refs/heads/claude/relaxed-ride-h5e19v/docs/screenshots/09-police-station.jpg",
+          "width": 1600,
+          "height": 739
+        },
+        {
+          "imageURL": "https://raw.githubusercontent.com/sithewok13-dev/Postal-2-iOS/refs/heads/claude/relaxed-ride-h5e19v/docs/screenshots/10-junkyard.jpg",
+          "width": 1600,
+          "height": 739
+        },
+        {
+          "imageURL": "https://raw.githubusercontent.com/sithewok13-dev/Postal-2-iOS/refs/heads/claude/relaxed-ride-h5e19v/docs/screenshots/11-house-interior.jpg",
+          "width": 1600,
+          "height": 739
+        },
+        {
+          "imageURL": "https://raw.githubusercontent.com/sithewok13-dev/Postal-2-iOS/refs/heads/claude/relaxed-ride-h5e19v/docs/screenshots/12-parcel-center.jpg",
+          "width": 1600,
+          "height": 739
+        }
+      ],
       "versions": [
         {
           "version": "0.1.0",
